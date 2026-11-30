@@ -218,6 +218,7 @@ struct AppState {
     global_samples: VecDeque<TelemetrySample>,
     current_layout: AppLayout,
     last_gc_tick: Instant,
+    last_trim_tick: Instant,
     last_auto_opt_by_acc: HashMap<String, Instant>,
     force_exit: bool,
     mouse_tracked: bool,
@@ -269,6 +270,7 @@ impl AppState {
                 tiles: Vec::new(),
             },
             last_gc_tick: Instant::now(),
+            last_trim_tick: Instant::now(),
             last_auto_opt_by_acc: HashMap::new(),
             force_exit: false,
             mouse_tracked: false,
@@ -408,7 +410,7 @@ impl AppState {
                 desired_static
             };
 
-            let fps = if in_tray {
+            let mut fps = if in_tray {
                 self.config.global_tray_fps
             } else if focus_mode && !acc.is_detached && !is_top {
                 self.config.global_background_fps
@@ -424,6 +426,10 @@ impl AppState {
                 0
             };
 
+            if static_secs > 0 && self.config.static_sleep_hud && !(ind && acc.config.custom_fps.is_some()) {
+                fps = 1;
+            }
+
             acc.target_fps = fps;
             acc.effective_zoom_pct = zoom_pct;
             acc.effective_render_quality = render_quality;
@@ -438,6 +444,8 @@ impl AppState {
                 render_quality.target_height(),
                 eco_webgl,
             );
+            self.webview
+                .set_account_preserve_buffer(&acc.config.id, desired_static > 0);
             self.webview
                 .set_account_static_interval(&acc.config.id, static_secs.saturating_mul(1000));
             self.webview.set_account_muted(&acc.config.id, muted);
@@ -1189,6 +1197,12 @@ impl AppState {
                 self.save_config();
                 self.invalidate();
             }
+            UiAction::ToggleStaticSleepHud => {
+                self.config.static_sleep_hud = !self.config.static_sleep_hud;
+                self.save_config();
+                self.sync_account_perf_policies();
+                self.invalidate();
+            }
             UiAction::ToggleEngineLowGpuCache => {
                 self.config.engine.low_gpu_cache = !self.config.engine.low_gpu_cache;
                 self.engine_restart_needed = true;
@@ -1211,6 +1225,39 @@ impl AppState {
                 self.config.engine.disable_engine_audio = !self.config.engine.disable_engine_audio;
                 self.engine_restart_needed = true;
                 self.save_config();
+                self.invalidate();
+            }
+            UiAction::ToggleEngineDisableEdgeOoui => {
+                self.config.engine.disable_edge_ooui_features =
+                    !self.config.engine.disable_edge_ooui_features;
+                self.engine_restart_needed = true;
+                self.save_config();
+                self.invalidate();
+            }
+            UiAction::ToggleAutoTrimRam => {
+                self.config.auto_trim_ram_enabled = !self.config.auto_trim_ram_enabled;
+                self.save_config();
+                self.invalidate();
+            }
+            UiAction::TrimAllWorkingSets => {
+                let ids: Vec<String> = self
+                    .accounts
+                    .iter()
+                    .filter(|a| a.status == AccountStatus::Online)
+                    .map(|a| a.config.id.clone())
+                    .collect();
+                for id in ids {
+                    self.webview.collect_garbage(&id);
+                }
+                let trimmed = self.monitor.trim_working_sets(&self.latest_snapshot);
+                log_info(&format!(
+                    "Trim RAM (GC + EmptyWorkingSet) executado em {trimmed} processos"
+                ));
+                for acc in &mut self.accounts {
+                    if acc.status == AccountStatus::Online {
+                        acc.push_history("GC + Trim RAM executado");
+                    }
+                }
                 self.invalidate();
             }
             UiAction::GlobalGcAll => {
@@ -1279,6 +1326,12 @@ impl AppState {
             for id in active_ids {
                 self.webview.collect_garbage(&id);
             }
+        }
+
+        // Optional Windows Working Set trim every 5 min (never reloads pages).
+        if self.config.auto_trim_ram_enabled && self.last_trim_tick.elapsed() >= Duration::from_secs(300) {
+            self.last_trim_tick = Instant::now();
+            let _ = self.monitor.trim_working_sets(&self.latest_snapshot);
         }
 
         // Optional per-account auto-optimize (strictly OFF by default).

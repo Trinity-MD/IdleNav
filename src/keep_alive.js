@@ -60,6 +60,7 @@
         typeof window.__idlenavInitialStaticMs === "number"
             ? window.__idlenavInitialStaticMs
             : 0;
+    let preserveBuffer = window.__idlenavPreserveBuffer === true || staticIntervalMs > 0;
     let mutedState = window.__idlenavInitialMuted === true;
 
     let allowWebGlDraw = true;
@@ -116,9 +117,10 @@
         const origGetContext = HTMLCanvasElement.prototype.getContext;
         HTMLCanvasElement.prototype.getContext = function (type, attrs) {
             if (type === "webgl" || type === "webgl2" || type === "experimental-webgl") {
-                const merged = Object.assign({}, attrs || {}, {
-                    preserveDrawingBuffer: true,
-                });
+                const merged = Object.assign({}, attrs || {});
+                if (preserveBuffer || staticIntervalMs > 0) {
+                    merged.preserveDrawingBuffer = true;
+                }
                 if (ecoWebGl) {
                     merged.powerPreference = "low-power";
                     if (qualityHeight > 0) {
@@ -203,6 +205,9 @@
         }
         const wasFrozen = staticIntervalMs > 0;
         staticIntervalMs = nextMs;
+        if (nextMs > 0) {
+            preserveBuffer = true;
+        }
         if (staticIntervalMs === 0) {
             allowWebGlDraw = true;
             forceNextStaticFrame = true;

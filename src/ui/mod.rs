@@ -739,11 +739,21 @@ impl UiRenderer {
             self,
             &mut lx,
             "GC Todas",
-            60,
+            58,
             UiAction::GlobalGcAll,
             false,
             false,
             "Executar GC leve em todas as abas ativas",
+        );
+        push_top_btn(
+            self,
+            &mut lx,
+            "Trim RAM",
+            62,
+            UiAction::TrimAllWorkingSets,
+            false,
+            false,
+            "Executar GC leve + liberar RAM ociosa (EmptyWorkingSet)",
         );
     }
 
@@ -1864,7 +1874,27 @@ impl UiRenderer {
             ),
         ];
         self.draw_button_row(x, y, w, 23, 4, &row_static);
-        y += 28;
+        y += 27;
+
+        let sleep_btn = Rect::new(x, y, w, 22);
+        let sleep_hov = self.push_zone(
+            sleep_btn,
+            UiAction::ToggleStaticSleepHud,
+            "Reduz também rAF/HUD para 1 FPS em abas com Frame Estático ativo",
+        );
+        self.draw_button(
+            sleep_btn,
+            if config.static_sleep_hud {
+                "Dormir HUD em Frame Estático: ON (1 FPS)"
+            } else {
+                "Dormir HUD em Frame Estático: OFF"
+            },
+            &self.formats.f11_semi_center,
+            false,
+            sleep_hov,
+            config.static_sleep_hud,
+        );
+        y += 27;
 
         self.draw_stepper_row(
             x,
@@ -1962,6 +1992,26 @@ impl UiRenderer {
             ),
         ];
         self.draw_button_row(x, y, w, 23, 4, &e_row2);
+        y += 27;
+
+        let ooui_btn = Rect::new(x, y, w, 23);
+        let ooui_hov = self.push_zone(
+            ooui_btn,
+            UiAction::ToggleEngineDisableEdgeOoui,
+            "Desativa msWebOOUI, msPdfOOUI e SmartScreen (como blockidle.exe — aplica ao reiniciar)",
+        );
+        self.draw_button(
+            ooui_btn,
+            if config.engine.disable_edge_ooui_features {
+                "Sem OOUI/PDF/SmartScreen*: ON"
+            } else {
+                "Sem OOUI/PDF/SmartScreen*: OFF"
+            },
+            &self.formats.f11_semi_center,
+            false,
+            ooui_hov,
+            config.engine.disable_edge_ooui_features,
+        );
         y += 26;
 
         let engine_note = if engine_restart_needed {
@@ -2006,35 +2056,38 @@ impl UiRenderer {
         );
         y += 27;
 
-        let gc_auto_btn = Rect::new(x, y, w, 23);
-        let gc_auto_hov = self.push_zone(
-            gc_auto_btn,
-            UiAction::TogglePeriodicGc,
-            "Ativar ou desativar GC leve periódico sem recarregar abas",
-        );
-        self.draw_button(
-            gc_auto_btn,
-            if config.periodic_gc_enabled {
-                "GC Periódico (10 min): LIGADO"
-            } else {
-                "GC Periódico: DESLIGADO"
-            },
-            &self.formats.f11_semi_center,
-            false,
-            gc_auto_hov,
-            config.periodic_gc_enabled,
-        );
+        let gc_trim_row: [(&str, UiAction, bool, &str); 2] = [
+            (
+                if config.periodic_gc_enabled { "GC Auto (10m)" } else { "GC Auto: OFF" },
+                UiAction::TogglePeriodicGc,
+                config.periodic_gc_enabled,
+                "Ativar ou desativar GC leve periódico sem recarregar abas",
+            ),
+            (
+                if config.auto_trim_ram_enabled { "Trim Auto (5m)" } else { "Trim Auto: OFF" },
+                UiAction::ToggleAutoTrimRam,
+                config.auto_trim_ram_enabled,
+                "Ativar ou desativar EmptyWorkingSet automático a cada 5 min",
+            ),
+        ];
+        self.draw_button_row(x, y, w, 23, 4, &gc_trim_row);
         y += 27;
 
-        let global_btns: [(&str, UiAction, bool, &str); 2] = [
+        let global_btns: [(&str, UiAction, bool, &str); 3] = [
             (
-                "GC Leve em Todas",
+                "GC Todas",
                 UiAction::GlobalGcAll,
                 false,
                 "Executar GC leve em todas as abas ativas",
             ),
             (
-                "Recarregar Todas",
+                "Limpar RAM",
+                UiAction::TrimAllWorkingSets,
+                false,
+                "GC leve + EmptyWorkingSet no Windows (sem reload)",
+            ),
+            (
+                "Recarregar",
                 UiAction::GlobalReloadAll,
                 false,
                 "Recarregar todas as abas ativas",

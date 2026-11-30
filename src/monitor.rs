@@ -7,11 +7,11 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::ProcessStatus::{
-    K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
 };
 use windows::Win32::System::Threading::{
     GetActiveProcessorCount, GetCurrentProcessId, GetProcessTimes, OpenProcess,
-    ALL_PROCESSOR_GROUPS, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+    ALL_PROCESSOR_GROUPS, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_VM_READ,
 };
 
 /// Classification of a WebView2 subprocess reported by the WebView2 runtime.
@@ -300,6 +300,45 @@ impl ProcessMonitor {
         };
 
         Some((ws_mb, private_mb, cpu_pct))
+    }
+
+    /// Trims idle working set memory pages from the IdleNav host process and all known
+    /// WebView2 subprocesses via `K32EmptyWorkingSet`, without reloading tabs.
+    pub fn trim_working_sets(&self, snapshot: &WebViewProcessSnapshot) -> usize {
+        let mut pids = HashSet::new();
+        pids.insert(unsafe { GetCurrentProcessId() });
+        if let Some(bpid) = snapshot.browser_pid {
+            if bpid != 0 {
+                pids.insert(bpid);
+            }
+        }
+        for proc_info in &snapshot.processes {
+            if proc_info.pid != 0 {
+                pids.insert(proc_info.pid);
+            }
+        }
+        for &pid in &self.cached_descendants {
+            if pid != 0 {
+                pids.insert(pid);
+            }
+        }
+
+        let mut trimmed = 0usize;
+        for pid in pids {
+            if let Ok(handle) = unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA,
+                    false,
+                    pid,
+                )
+            } {
+                let owned = OwnedHandle(handle);
+                if unsafe { K32EmptyWorkingSet(owned.0).as_bool() } {
+                    trimmed += 1;
+                }
+            }
+        }
+        trimmed
     }
 }
 
@@ -681,5 +720,12 @@ mod tests {
         assert_eq!(single[0].renderer_pid, Some(test_pid));
         assert!(single[0].ram_ws_mb > 0.0);
         assert_eq!(single[0].samples.len(), 1);
+    }
+
+    #[test]
+    fn trim_working_sets_handles_current_process_safely() {
+        let monitor = ProcessMonitor::new();
+        let trimmed = monitor.trim_working_sets(&WebViewProcessSnapshot::default());
+        assert!(trimmed >= 1);
     }
 }

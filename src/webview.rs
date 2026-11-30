@@ -158,6 +158,7 @@ struct AccountRuntimeEntry {
     render_quality_height: Rc<Cell<u32>>,
     eco_webgl: Rc<Cell<bool>>,
     static_interval_ms: Rc<Cell<u32>>,
+    preserve_buffer: Rc<Cell<bool>>,
     muted: Rc<Cell<bool>>,
     popout_hwnd: Rc<Cell<isize>>,
     detached: Arc<AtomicBool>,
@@ -296,6 +297,7 @@ impl WebViewManager {
         let quality_height_cell = Rc::new(Cell::new(360));
         let eco_webgl_cell = Rc::new(Cell::new(true));
         let static_ms_cell = Rc::new(Cell::new(0));
+        let preserve_buf_cell = Rc::new(Cell::new(true));
         let muted_cell = Rc::new(Cell::new(true));
         {
             let mut map = self.accounts.borrow_mut();
@@ -315,6 +317,7 @@ impl WebViewManager {
                     render_quality_height: Rc::clone(&quality_height_cell),
                     eco_webgl: Rc::clone(&eco_webgl_cell),
                     static_interval_ms: Rc::clone(&static_ms_cell),
+                    preserve_buffer: Rc::clone(&preserve_buf_cell),
                     muted: Rc::clone(&muted_cell),
                     popout_hwnd: Rc::new(Cell::new(0)),
                     detached: Arc::new(AtomicBool::new(false)),
@@ -537,6 +540,14 @@ impl WebViewManager {
 
         if let Some(wv) = wv_opt {
             apply_static_interval_script(&wv, interval_ms);
+        }
+    }
+
+    /// Records whether `preserveDrawingBuffer: true` should be injected for new WebGL contexts.
+    pub fn set_account_preserve_buffer(&self, account_id: &str, preserve: bool) {
+        let map = self.accounts.borrow();
+        if let Some(entry) = map.get(account_id) {
+            entry.preserve_buffer.set(preserve);
         }
     }
 
@@ -1358,7 +1369,14 @@ fn on_account_controller_created(
     };
 
     // Store controller and webview before dropping the borrow and calling COM async methods.
-    let (initial_fps, initial_quality, initial_eco, initial_static_ms, initial_muted) = {
+    let (
+        initial_fps,
+        initial_quality,
+        initial_eco,
+        initial_static_ms,
+        initial_preserve_buf,
+        initial_muted,
+    ) = {
         let mut map = accounts.borrow_mut();
         let Some(entry) = map.get_mut(account_id) else {
             unsafe {
@@ -1389,6 +1407,7 @@ fn on_account_controller_created(
             entry.render_quality_height.get(),
             entry.eco_webgl.get(),
             entry.static_interval_ms.get(),
+            entry.preserve_buffer.get(),
             muted,
         )
     };
@@ -1399,6 +1418,7 @@ fn on_account_controller_created(
          window.__idlenavInitialQualityHeight = {initial_quality};\n\
          window.__idlenavInitialEco = {initial_eco};\n\
          window.__idlenavInitialStaticMs = {initial_static_ms};\n\
+         window.__idlenavPreserveBuffer = {initial_preserve_buf};\n\
          window.__idlenavInitialMuted = {initial_muted};\n\
          {KEEP_ALIVE_SCRIPT}"
     );

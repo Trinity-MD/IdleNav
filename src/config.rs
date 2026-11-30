@@ -179,6 +179,8 @@ pub struct EngineConfig {
     pub eco_webgl_context: bool,
     pub optimize_v8_memory: bool,
     pub disable_engine_audio: bool,
+    #[serde(default = "default_true")]
+    pub disable_edge_ooui_features: bool,
 }
 
 impl Default for EngineConfig {
@@ -188,29 +190,36 @@ impl Default for EngineConfig {
             eco_webgl_context: true,
             optimize_v8_memory: true,
             disable_engine_audio: false,
+            disable_edge_ooui_features: true,
         }
     }
 }
 
 impl EngineConfig {
     pub fn build_browser_args(&self) -> String {
+        let mut features =
+            "CalculateNativeWinOcclusion,BackForwardCache,Translate,MediaRouter".to_string();
+        if self.disable_edge_ooui_features {
+            features.push_str(",msWebOOUI,msPdfOOUI,msSmartScreenProtection");
+        }
+        let features_flag = format!("--disable-features={features}");
         let mut args = vec![
-            "--disable-background-timer-throttling",
-            "--disable-renderer-backgrounding",
-            "--disable-backgrounding-occluded-windows",
-            "--disable-features=CalculateNativeWinOcclusion,BackForwardCache,Translate,MediaRouter",
-            "--autoplay-policy=no-user-gesture-required",
+            "--disable-background-timer-throttling".to_string(),
+            "--disable-renderer-backgrounding".to_string(),
+            "--disable-backgrounding-occluded-windows".to_string(),
+            features_flag,
+            "--autoplay-policy=no-user-gesture-required".to_string(),
         ];
         if self.low_gpu_cache {
-            args.push("--disk-cache-size=33554432");
-            args.push("--media-cache-size=16777216");
-            args.push("--gpu-program-cache-size-kb=16384");
+            args.push("--disk-cache-size=33554432".to_string());
+            args.push("--media-cache-size=16777216".to_string());
+            args.push("--gpu-program-cache-size-kb=16384".to_string());
         }
         if self.optimize_v8_memory {
-            args.push("--js-flags=\"--optimize-for-size\"");
+            args.push("--js-flags=\"--optimize-for-size\"".to_string());
         }
         if self.disable_engine_audio {
-            args.push("--mute-audio");
+            args.push("--mute-audio".to_string());
         }
         args.join(" ")
     }
@@ -395,6 +404,10 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub global_muted: bool,
     #[serde(default = "default_true")]
+    pub static_sleep_hud: bool,
+    #[serde(default)]
+    pub auto_trim_ram_enabled: bool,
+    #[serde(default = "default_true")]
     pub ui_auto_mode: bool,
     #[serde(default)]
     pub engine: EngineConfig,
@@ -422,6 +435,8 @@ impl Default for AppConfig {
             global_static_frame_secs: DEFAULT_STATIC_FRAME_SECS,
             global_static_scope: StaticFrameScope::BackgroundOnly,
             global_muted: true,
+            static_sleep_hud: true,
+            auto_trim_ram_enabled: false,
             ui_auto_mode: true,
             engine: EngineConfig::default(),
         }
@@ -441,9 +456,12 @@ impl AppConfig {
                 self.global_static_frame_secs = 5;
                 self.global_static_scope = StaticFrameScope::BackgroundOnly;
                 self.global_muted = true;
+                self.static_sleep_hud = true;
+                self.auto_trim_ram_enabled = true;
                 self.engine.low_gpu_cache = true;
                 self.engine.eco_webgl_context = true;
                 self.engine.optimize_v8_memory = true;
+                self.engine.disable_edge_ooui_features = true;
             }
             PerformanceProfile::IdleFarm => {
                 self.eco_mode = true;
@@ -454,9 +472,12 @@ impl AppConfig {
                 self.global_static_frame_secs = 5;
                 self.global_static_scope = StaticFrameScope::BackgroundOnly;
                 self.global_muted = true;
+                self.static_sleep_hud = true;
+                self.auto_trim_ram_enabled = false;
                 self.engine.low_gpu_cache = true;
                 self.engine.eco_webgl_context = true;
                 self.engine.optimize_v8_memory = true;
+                self.engine.disable_edge_ooui_features = true;
             }
             PerformanceProfile::Balanced => {
                 self.eco_mode = true;
@@ -467,6 +488,8 @@ impl AppConfig {
                 self.global_static_frame_secs = 0;
                 self.global_static_scope = StaticFrameScope::BackgroundOnly;
                 self.global_muted = false;
+                self.static_sleep_hud = false;
+                self.auto_trim_ram_enabled = false;
                 self.engine.eco_webgl_context = true;
             }
             PerformanceProfile::Fluid => {
@@ -478,6 +501,8 @@ impl AppConfig {
                 self.global_static_frame_secs = 0;
                 self.global_static_scope = StaticFrameScope::BackgroundOnly;
                 self.global_muted = false;
+                self.static_sleep_hud = false;
+                self.auto_trim_ram_enabled = false;
                 self.engine.eco_webgl_context = false;
             }
             PerformanceProfile::Custom => {}
@@ -706,9 +731,20 @@ mod tests {
         assert_eq!(legacy.global_render_quality, RenderQuality::P360);
         assert_eq!(legacy.global_static_frame_secs, DEFAULT_STATIC_FRAME_SECS);
         assert!(legacy.global_muted);
+        assert!(legacy.static_sleep_hud);
+        assert!(!legacy.auto_trim_ram_enabled);
         assert!(legacy.ui_auto_mode);
+        assert!(legacy.engine.disable_edge_ooui_features);
         assert!(!legacy.accounts[0].custom_perf_enabled);
         assert_eq!(legacy.accounts[0].custom_zoom_pct, None);
+
+        let args_default = legacy.engine.build_browser_args();
+        assert!(args_default.contains("msWebOOUI,msPdfOOUI,msSmartScreenProtection"));
+
+        let mut engine_no_ooui = EngineConfig::default();
+        engine_no_ooui.disable_edge_ooui_features = false;
+        let args_plain = engine_no_ooui.build_browser_args();
+        assert!(!args_plain.contains("msWebOOUI"));
     }
 
     #[test]
