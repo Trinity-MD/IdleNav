@@ -1,7 +1,9 @@
 pub mod dialogs;
 pub mod layout;
 
-use crate::config::{AppConfig, LayoutMode};
+use crate::config::{
+    format_static_frame, AppConfig, LayoutMode, PerformanceProfile, StaticFrameScope,
+};
 use crate::state::{
     AccountRuntime, AccountStatus, GlobalTelemetry, InspectorTab, LoadedExtensionInfo,
     TelemetrySample, UiAction,
@@ -213,6 +215,9 @@ pub struct UiRenderer {
     pub hit_zones: Vec<HitZone>,
     pub hovered_index: Option<usize>,
     last_cursor: Option<(i32, i32)>,
+    inspector_scroll_y: i32,
+    inspector_max_scroll: i32,
+    inspector_clip_bounds: Option<(i32, i32)>,
 }
 
 impl Drop for UiRenderer {
@@ -245,6 +250,9 @@ impl UiRenderer {
             hit_zones: Vec::with_capacity(64),
             hovered_index: None,
             last_cursor: None,
+            inspector_scroll_y: 0,
+            inspector_max_scroll: 0,
+            inspector_clip_bounds: None,
         })
     }
 
@@ -331,6 +339,20 @@ impl UiRenderer {
         Ok(())
     }
 
+    pub fn reset_inspector_scroll(&mut self) {
+        self.inspector_scroll_y = 0;
+    }
+
+    pub fn scroll_inspector(&mut self, delta_px: i32) -> bool {
+        let next = (self.inspector_scroll_y + delta_px).clamp(0, self.inspector_max_scroll);
+        if next != self.inspector_scroll_y {
+            self.inspector_scroll_y = next;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn set_hover(&mut self, x: i32, y: i32) -> bool {
         self.last_cursor = Some((x, y));
         let new_idx = self.hit_zones.iter().rposition(|z| z.rect.contains(x, y));
@@ -352,7 +374,15 @@ impl UiRenderer {
             .map_or(false, |(mx, my)| rect.contains(mx, my))
     }
 
-    fn push_zone(&mut self, rect: Rect, action: UiAction, tooltip: impl Into<String>) -> bool {
+    fn push_zone(&mut self, mut rect: Rect, action: UiAction, tooltip: impl Into<String>) -> bool {
+        if let Some((clip_top, clip_bottom)) = self.inspector_clip_bounds {
+            let y0 = rect.y.max(clip_top);
+            let y1 = rect.bottom().min(clip_bottom);
+            if y1 <= y0 {
+                return false;
+            }
+            rect = Rect::new(rect.x, y0, rect.w, y1 - y0);
+        }
         let hovered = self.is_hovered(rect);
         self.hit_zones.push(HitZone {
             rect,
@@ -373,6 +403,7 @@ impl UiRenderer {
         inspector_tab: InspectorTab,
         global: &GlobalTelemetry,
         global_samples: &VecDeque<TelemetrySample>,
+        engine_restart_needed: bool,
     ) {
         let mut client_rc = RECT::default();
         unsafe {
@@ -386,6 +417,7 @@ impl UiRenderer {
         }
 
         self.hit_zones.clear();
+        self.inspector_clip_bounds = None;
 
         let bind_rc = RECT {
             left: 0,
@@ -419,8 +451,10 @@ impl UiRenderer {
                 inspector_tab,
                 global,
                 global_samples,
+                engine_restart_needed,
             );
         }
+        self.inspector_clip_bounds = None;
         if !layout.status_bar_rect.is_empty() {
             self.draw_status_bar(layout.status_bar_rect, config, global);
         }
@@ -461,33 +495,33 @@ impl UiRenderer {
         let ui_label = if config.ui_auto_mode {
             "UI: Auto"
         } else {
-            "UI: Manual"
+            "UI: Man"
         };
         let right_btns: [(&str, i32, UiAction, bool, &str); 4] = [
             (
                 "Bandeja",
-                62,
+                58,
                 UiAction::MinimizeToTray,
                 false,
                 "Minimizar para a bandeja mantendo contas ativas",
             ),
             (
                 "Inspetor",
-                64,
+                58,
                 UiAction::ToggleInspector,
                 config.inspector_visible,
                 "Mostrar/ocultar painel inspetor (Ctrl+I)",
             ),
             (
                 "Contas",
-                56,
+                52,
                 UiAction::ToggleSidebar,
                 config.sidebar_visible,
                 "Mostrar/ocultar barra de contas (Ctrl+B)",
             ),
             (
                 ui_label,
-                72,
+                64,
                 UiAction::ToggleUiAutoMode,
                 config.ui_auto_mode,
                 "Alternar modo Automático / Manual da UI",
@@ -513,14 +547,14 @@ impl UiRenderer {
         let max_left_x = rx - 6;
 
         // Brand + New Account
-        let mut lx = rect.x + 12;
+        let mut lx = rect.x + 10;
         self.draw_text(
             "IdleNav",
-            Rect::new(lx, rect.y, 64, rect.h),
+            Rect::new(lx, rect.y, 62, rect.h),
             &self.formats.f15_bold,
             &self.brushes.text_primary,
         );
-        lx += 68;
+        lx += 64;
 
         let push_top_btn = |ui: &mut Self,
                             lx: &mut i32,
@@ -549,7 +583,7 @@ impl UiRenderer {
             self,
             &mut lx,
             "+ Conta",
-            66,
+            62,
             UiAction::AddAccountDialog,
             true,
             false,
@@ -567,7 +601,7 @@ impl UiRenderer {
             self,
             &mut lx,
             "Grade",
-            50,
+            46,
             UiAction::SetLayoutMode(LayoutMode::Grid),
             false,
             config.layout_mode == LayoutMode::Grid,
@@ -577,7 +611,7 @@ impl UiRenderer {
             self,
             &mut lx,
             "Foco",
-            46,
+            42,
             UiAction::SetLayoutMode(LayoutMode::Focus),
             false,
             config.layout_mode == LayoutMode::Focus,
@@ -587,7 +621,7 @@ impl UiRenderer {
             self,
             &mut lx,
             "Colunas",
-            58,
+            56,
             UiAction::SetLayoutMode(LayoutMode::Columns),
             false,
             config.layout_mode == LayoutMode::Columns,
@@ -600,79 +634,112 @@ impl UiRenderer {
             lx += 8;
         }
 
-        // Global Eco + FPS + Zoom + 3D Scale + GC Todas
+        // Global Eco + Mute + Static AFK + 3D Quality + Zoom + FPS + GC Todas
         let eco_lbl = if config.eco_mode { "Eco: ON" } else { "Eco: OFF" };
         push_top_btn(
             self,
             &mut lx,
             eco_lbl,
-            62,
+            58,
             UiAction::ToggleEcoMode,
             false,
             config.eco_mode,
-            "Ativar/desativar otimização Eco global",
+            "Ativar/desativar Eco Global (sobrescreve contas)",
         );
 
-        // Global FPS stepper: [-] [FPS 10/3] [+]
-        let fps_w = 114;
+        let mute_lbl = if config.global_muted { "Som: OFF" } else { "Som: ON" };
+        push_top_btn(
+            self,
+            &mut lx,
+            mute_lbl,
+            62,
+            UiAction::ToggleGlobalMute,
+            false,
+            config.global_muted,
+            "Mutar/desmutar som de todas as contas com 1 clique",
+        );
+
+        let afk_active =
+            config.global_static_scope == StaticFrameScope::AllWindows && config.global_static_frame_secs > 0;
+        let afk_lbl = if afk_active {
+            format!("AFK: {}s", config.global_static_frame_secs)
+        } else if config.global_static_frame_secs > 0 {
+            format!("Estát: {}s", config.global_static_frame_secs)
+        } else {
+            "Estát: OFF".to_string()
+        };
+        push_top_btn(
+            self,
+            &mut lx,
+            &afk_lbl,
+            68,
+            UiAction::ToggleStaticAfkAll,
+            false,
+            afk_active,
+            "Ativar/desativar Frame Estático AFK em todas as janelas",
+        );
+
+        let q_lbl = format!("3D: {}", config.global_render_quality.label());
+        push_top_btn(
+            self,
+            &mut lx,
+            &q_lbl,
+            64,
+            UiAction::StepGlobalRenderQuality(0),
+            false,
+            config.global_render_quality != crate::config::RenderQuality::Native,
+            "Alternar qualidade 3D global (144p..1080p/Nativo)",
+        );
+
+        // Global FPS stepper: [-] [FPS 10/2] [+]
+        let fps_w = 108;
         if lx + fps_w <= max_left_x {
             let minus = Rect::new(lx, by, 20, bh);
             let m_hov = self.push_zone(minus, UiAction::StepGlobalActiveFps(-1), "Diminuir FPS global");
             self.draw_button(minus, "-", &self.formats.f11_semi_center, false, m_hov, false);
 
-            let mid = Rect::new(lx + 22, by, 70, bh);
+            let mid = Rect::new(lx + 22, by, 64, bh);
             let m_lbl = format!("FPS {}/{}", config.global_active_fps, config.global_background_fps);
             let mid_hov = self.push_zone(
                 mid,
-                UiAction::SwitchInspectorTab(InspectorTab::Global),
-                "Abrir ajustes globais de FPS",
+                UiAction::SwitchInspectorTab(InspectorTab::Performance),
+                "Abrir menu Desempenho",
             );
             self.draw_button(mid, &m_lbl, &self.formats.f11_semi_center, false, mid_hov, false);
 
-            let plus = Rect::new(lx + 94, by, 20, bh);
+            let plus = Rect::new(lx + 88, by, 20, bh);
             let p_hov = self.push_zone(plus, UiAction::StepGlobalActiveFps(1), "Aumentar FPS global");
             self.draw_button(plus, "+", &self.formats.f11_semi_center, false, p_hov, false);
         }
-        lx += fps_w + 6;
+        lx += fps_w + 5;
 
         // Global Zoom stepper: [-] [Zoom 100%] [+]
-        let zoom_w = 112;
+        let zoom_w = 110;
         if lx + zoom_w <= max_left_x {
             let minus = Rect::new(lx, by, 20, bh);
             let m_hov = self.push_zone(minus, UiAction::StepGlobalZoom(-10), "Diminuir zoom global");
             self.draw_button(minus, "-", &self.formats.f11_semi_center, false, m_hov, false);
 
-            let mid = Rect::new(lx + 22, by, 68, bh);
+            let mid = Rect::new(lx + 22, by, 66, bh);
             let z_lbl = format!("Zoom {}%", config.global_zoom_pct);
             let mid_hov = self.push_zone(
                 mid,
-                UiAction::SwitchInspectorTab(InspectorTab::Global),
-                "Abrir ajustes globais de Zoom",
+                UiAction::SwitchInspectorTab(InspectorTab::Performance),
+                "Abrir menu Desempenho",
             );
             self.draw_button(mid, &z_lbl, &self.formats.f11_semi_center, false, mid_hov, false);
 
-            let plus = Rect::new(lx + 92, by, 20, bh);
+            let plus = Rect::new(lx + 90, by, 20, bh);
             let p_hov = self.push_zone(plus, UiAction::StepGlobalZoom(10), "Aumentar zoom global");
             self.draw_button(plus, "+", &self.formats.f11_semi_center, false, p_hov, false);
         }
-        lx += zoom_w + 6;
+        lx += zoom_w + 5;
 
-        let scale_lbl = format!("3D: {}%", config.global_render_scale_pct);
-        push_top_btn(
-            self,
-            &mut lx,
-            &scale_lbl,
-            58,
-            UiAction::CycleGlobalRenderScale,
-            false,
-            config.global_render_scale_pct < 100,
-            "Alternar escala de renderização 3D WebGL (50/65/75/100%)",
-        );
         push_top_btn(
             self,
             &mut lx,
             "GC Todas",
-            64,
+            60,
             UiAction::GlobalGcAll,
             false,
             false,
@@ -793,17 +860,24 @@ impl UiRenderer {
                 &self.formats.f12_semi,
                 &self.brushes.text_primary,
             );
-            let mode_tag = if acc.config.use_custom_perf { " · M" } else { "" };
-            let fps_tag = if acc.target_fps == 0 {
+            let mode_tag = if acc.config.custom_perf_enabled {
+                " · Ind"
+            } else {
+                ""
+            };
+            let fps_tag = if acc.effective_static_secs > 0 {
+                format!("Estát {}s", acc.effective_static_secs)
+            } else if acc.target_fps == 0 {
                 "60 FPS".to_string()
             } else {
                 format!("{} FPS", acc.target_fps)
             };
+            let mute_tag = if acc.effective_muted { " · Mudo" } else { "" };
             let sub = if acc.status.is_active() {
                 if acc.is_detached {
-                    format!("{:.0} MB · {} · destac.{mode_tag}", acc.ram_ws_mb, fps_tag)
+                    format!("{:.0} MB · {} · destac.{mode_tag}{mute_tag}", acc.ram_ws_mb, fps_tag)
                 } else {
-                    format!("{:.0} MB · {fps_tag}{mode_tag}", acc.ram_ws_mb)
+                    format!("{:.0} MB · {fps_tag}{mode_tag}{mute_tag}", acc.ram_ws_mb)
                 }
             } else if acc.is_detached {
                 "off · destacada".to_string()
@@ -938,30 +1012,42 @@ impl UiRenderer {
             h.bottom() as f32 - 0.5,
         );
 
+        let is_ind = acc.is_some_and(|a| a.config.custom_perf_enabled);
         // Clear individual window action buttons right-aligned inside tile header
-        let btn_specs: [(&str, i32, UiAction, &str); 6] = [
+        let btn_specs: [(&str, i32, UiAction, bool, &str); 7] = [
+            (
+                if is_ind { "Ind" } else { "G" },
+                28,
+                UiAction::ToggleAccountIndividual(tile.account_id.clone()),
+                is_ind,
+                "Habilitar/desabilitar configuração individual nesta janela (G = segue Global)",
+            ),
             (
                 "Início",
-                42,
+                40,
                 UiAction::HomeAccount(tile.account_id.clone()),
+                false,
                 "Voltar à URL inicial desta janela",
             ),
             (
                 "↻",
                 22,
                 UiAction::ReloadAccount(tile.account_id.clone()),
+                false,
                 "Recarregar esta janela",
             ),
             (
                 "GC",
                 26,
                 UiAction::LightGcAccount(tile.account_id.clone()),
+                false,
                 "GC leve desta janela (sem reload)",
             ),
             (
                 "Otimizar",
-                54,
+                52,
                 UiAction::OptimizeAccount(tile.account_id.clone()),
+                false,
                 "Recriar processo desta janela",
             ),
             (
@@ -972,6 +1058,7 @@ impl UiRenderer {
                 },
                 22,
                 UiAction::DetachOrReattachAccount(tile.account_id.clone()),
+                false,
                 "Destacar / Reacoplar esta janela",
             ),
             (
@@ -980,12 +1067,13 @@ impl UiRenderer {
                 } else {
                     "Foco"
                 },
-                40,
+                38,
                 if layout_mode == LayoutMode::Focus {
                     UiAction::SetLayoutMode(LayoutMode::Grid)
                 } else {
                     UiAction::FocusAccount(tile.account_id.clone())
                 },
+                false,
                 if layout_mode == LayoutMode::Focus {
                     "Voltar para Grade"
                 } else {
@@ -1013,16 +1101,22 @@ impl UiRenderer {
                 3.5,
                 &a.status,
             );
-            let fps_str = if a.target_fps == 0 {
-                "60".to_string()
+            let rate_str = if a.effective_static_secs > 0 {
+                format!("Estát {}s", a.effective_static_secs)
+            } else if a.target_fps == 0 {
+                "60 FPS".to_string()
             } else {
-                a.target_fps.to_string()
+                format!("{} FPS", a.target_fps)
             };
-            let custom_badge = if a.config.use_custom_perf { " [M]" } else { "" };
+            let mute_badge = if a.effective_muted { " · Mudo" } else { "" };
             let title = if a.status.is_active() {
                 format!(
-                    "{} · {:.0} MB · {} FPS · {}%{custom_badge}",
-                    a.config.name, a.ram_ws_mb, fps_str, a.effective_zoom_pct
+                    "{} · {:.0} MB · {} · {} · {}%{mute_badge}",
+                    a.config.name,
+                    a.ram_ws_mb,
+                    rate_str,
+                    a.effective_render_quality.label(),
+                    a.effective_zoom_pct
                 )
             } else {
                 a.config.name.clone()
@@ -1042,7 +1136,7 @@ impl UiRenderer {
         }
 
         let mut bx = h.right() - 5;
-        for (label, bw, action, tip) in btn_specs.into_iter().rev() {
+        for (label, bw, action, active_btn, tip) in btn_specs.into_iter().rev() {
             bx -= bw;
             if bx > h.x + 24 {
                 let btn_rect = Rect::new(bx, h.y + 4, bw, (h.h - 8).max(14));
@@ -1053,7 +1147,7 @@ impl UiRenderer {
                     &self.formats.f11_semi_center,
                     false,
                     hovered,
-                    false,
+                    active_btn,
                 );
             }
             bx -= 3;
@@ -1070,6 +1164,7 @@ impl UiRenderer {
         inspector_tab: InspectorTab,
         global: &GlobalTelemetry,
         global_samples: &VecDeque<TelemetrySample>,
+        engine_restart_needed: bool,
     ) {
         self.fill_rect(rect, &self.brushes.panel_bg);
         self.draw_v_line(rect.x as f32 + 0.5, rect.y as f32, rect.bottom() as f32);
@@ -1098,8 +1193,15 @@ impl UiRenderer {
                 &self.formats.f13_semi,
                 &self.brushes.text_primary,
             );
+            let focus_hint = if acc.is_webview_focused {
+                " · EM FOCO"
+            } else if acc.effective_static_secs > 0 {
+                " · Estático"
+            } else {
+                ""
+            };
             self.draw_text(
-                &acc.uptime_text(),
+                &format!("{}{focus_hint}", acc.uptime_text()),
                 Rect::new(rect.x + 12, rect.y + 24, rect.w - 52, 15),
                 &self.formats.f11_reg,
                 &self.brushes.text_secondary,
@@ -1123,7 +1225,7 @@ impl UiRenderer {
             inner_w,
         );
 
-        // 3 clear tabs: Conta | Global | Extensões
+        // 3 clear tabs: Conta | Desempenho | Extensões
         let tab_y = rect.y + 44 + total_h + 8;
         let tab_items: [(&str, UiAction, bool, &str); 3] = [
             (
@@ -1133,10 +1235,10 @@ impl UiRenderer {
                 "Configurações e telemetria individual da janela selecionada",
             ),
             (
-                "Global",
-                UiAction::SwitchInspectorTab(InspectorTab::Global),
-                inspector_tab == InspectorTab::Global,
-                "Configurações globais (FPS, Zoom, Escala 3D, UI)",
+                "Desempenho",
+                UiAction::SwitchInspectorTab(InspectorTab::Performance),
+                inspector_tab == InspectorTab::Performance,
+                "Perfis, FPS, 144p..1080p, Frame Estático, Som, Motor WebView2 e UI",
             ),
             (
                 "Extensões",
@@ -1155,18 +1257,20 @@ impl UiRenderer {
             self.dc_target
                 .PushAxisAlignedClip(&body_clip, D2D1_ANTIALIAS_MODE_ALIASED);
         }
+        self.inspector_clip_bounds = Some((body_top, body_bottom));
+        let start_y = body_top - self.inspector_scroll_y;
 
-        match inspector_tab {
+        let end_y = match inspector_tab {
             InspectorTab::Account => {
                 if let Some(acc) = selected_acc {
                     self.draw_inspector_account(
                         acc,
-                        config.layout_mode,
+                        config,
                         inner_x,
-                        body_top,
+                        start_y,
                         inner_w,
                         body_bottom,
-                    );
+                    )
                 } else {
                     self.draw_text(
                         "Clique em qualquer janela ou na barra lateral para configurar a aba individual.",
@@ -1174,21 +1278,26 @@ impl UiRenderer {
                         &self.formats.f12_reg_center_wrap,
                         &self.brushes.text_muted,
                     );
+                    start_y + 84
                 }
             }
-            InspectorTab::Global => {
-                self.draw_inspector_global(config, inner_x, body_top, inner_w, body_bottom);
-            }
+            InspectorTab::Performance => self.draw_inspector_performance(
+                config,
+                engine_restart_needed,
+                inner_x,
+                start_y,
+                inner_w,
+            ),
             InspectorTab::Extensions => {
                 if let Some(acc) = selected_acc {
                     self.draw_inspector_extensions(
                         accounts,
                         acc,
                         inner_x,
-                        body_top,
+                        start_y,
                         inner_w,
                         body_bottom,
-                    );
+                    )
                 } else {
                     self.draw_text(
                         "Selecione uma conta para abrir popups/opções das extensões no perfil dela.",
@@ -1196,10 +1305,15 @@ impl UiRenderer {
                         &self.formats.f12_reg_center_wrap,
                         &self.brushes.text_muted,
                     );
+                    start_y + 84
                 }
             }
-        }
+        };
 
+        let content_h = (end_y - start_y).max(0);
+        self.inspector_max_scroll = (content_h - (body_bottom - body_top)).max(0);
+        self.inspector_scroll_y = self.inspector_scroll_y.clamp(0, self.inspector_max_scroll);
+        self.inspector_clip_bounds = None;
         unsafe {
             self.dc_target.PopAxisAlignedClip();
         }
@@ -1279,10 +1393,11 @@ impl UiRenderer {
             .sum();
         let active_tabs = accounts.iter().filter(|a| a.status.is_active()).count();
         let tabs_ram_str = crate::monitor::format_memory_mb(tabs_ram_mb);
+        let engine_shared_mb = global.gpu_mb + global.shared_webview_mb;
 
         let line1 = format!(
-            "App {:.0} MB · GPU {:.0} MB · Outros {:.0} MB",
-            global.app_shell_mb, global.gpu_mb, global.shared_webview_mb
+            "App Rust: {:.0} MB · WebView2 (GPU+Rede): {:.0} MB",
+            global.app_shell_mb, engine_shared_mb
         );
         let line2 = format!(
             "Abas ({active_tabs}): {tabs_ram_str} · {} processos",
@@ -1369,12 +1484,12 @@ impl UiRenderer {
     fn draw_inspector_account(
         &mut self,
         acc: &AccountRuntime,
-        _layout_mode: LayoutMode,
+        config: &AppConfig,
         x: i32,
         mut y: i32,
         w: i32,
-        bottom: i32,
-    ) {
+        _bottom: i32,
+    ) -> i32 {
         let id = acc.config.id.clone();
 
         // Individual quick actions
@@ -1404,7 +1519,9 @@ impl UiRenderer {
             &self.brushes.blue_fill,
         );
         let cpu_vals: Vec<f32> = acc.samples.iter().map(|s| s.cpu_pct).collect();
-        let fps_label = if acc.target_fps == 0 {
+        let fps_label = if acc.effective_static_secs > 0 {
+            format!("CPU · Est {}s", acc.effective_static_secs)
+        } else if acc.target_fps == 0 {
             "CPU · 60".to_string()
         } else {
             format!("CPU · {} FPS", acc.target_fps)
@@ -1420,91 +1537,153 @@ impl UiRenderer {
         );
         y += 56;
 
-        // Individual performance override section
+        // Independent per-window configuration section
         self.draw_text(
-            "Desempenho desta janela",
+            "Configuração Individual (só esta janela)",
             Rect::new(x, y, w, 16),
             &self.formats.f11_semi,
             &self.brushes.text_secondary,
         );
         y += 18;
 
-        let mode_btn = Rect::new(x, y, w, 22);
-        let mode_lbl = if acc.config.use_custom_perf {
-            "Modo: Manual nesta aba (clique p/ Global)"
+        let ind = acc.config.custom_perf_enabled;
+        if ind {
+            let mode_w = (w - 58).max(40);
+            let mode_btn = Rect::new(x, y, mode_w, 22);
+            let mode_hov = self.push_zone(
+                mode_btn,
+                UiAction::ToggleAccountIndividual(id.clone()),
+                "Desativar configuração individual e voltar ao Global nesta janela",
+            );
+            self.draw_button(
+                mode_btn,
+                "Individual: ATIVO (desligar)",
+                &self.formats.f11_semi_center,
+                false,
+                mode_hov,
+                true,
+            );
+            let rst_btn = Rect::new(x + mode_w + 4, y, 54, 22);
+            let rst_hov = self.push_zone(
+                rst_btn,
+                UiAction::ClearAccountOverrides(id.clone()),
+                "Limpar todos os valores manuais desta janela",
+            );
+            self.draw_button(
+                rst_btn,
+                "Limpar",
+                &self.formats.f11_semi_center,
+                false,
+                rst_hov,
+                false,
+            );
         } else {
-            "Modo: Usando Global (clique p/ Manual)"
-        };
-        let mode_hov = self.push_zone(
-            mode_btn,
-            UiAction::ToggleAccountCustomPerf(id.clone()),
-            "Alternar entre configuração Global e Manual nesta janela",
-        );
-        self.draw_button(
-            mode_btn,
-            mode_lbl,
-            &self.formats.f11_semi_center,
-            false,
-            mode_hov,
-            acc.config.use_custom_perf,
-        );
+            let mode_btn = Rect::new(x, y, w, 22);
+            let mode_hov = self.push_zone(
+                mode_btn,
+                UiAction::ToggleAccountIndividual(id.clone()),
+                "Habilitar ajustes individuais só para esta janela",
+            );
+            self.draw_button(
+                mode_btn,
+                "Individual: OFF (seguindo Global)",
+                &self.formats.f11_semi_center,
+                false,
+                mode_hov,
+                false,
+            );
+        }
         y += 26;
 
-        let eff_fps = if acc.config.use_custom_perf {
-            acc.config.custom_fps
-        } else if acc.target_fps == 0 {
-            60
+        let fps_tag = if ind && acc.config.custom_fps.is_some() { "M" } else { "G" };
+        let eff_fps = if ind {
+            acc.config.custom_fps.unwrap_or(acc.target_fps)
         } else {
             acc.target_fps
         };
-        let eff_zoom = if acc.config.use_custom_perf {
-            acc.config.custom_zoom_pct
+        let eff_fps_str = if eff_fps == 0 {
+            "60 FPS".to_string()
         } else {
-            acc.effective_zoom_pct
+            format!("{eff_fps} FPS")
         };
-        let eff_scale = if acc.config.use_custom_perf {
-            acc.config.custom_render_scale_pct
-        } else {
-            acc.effective_render_scale_pct
-        };
-
         self.draw_stepper_row(
             x,
             y,
             w,
-            "FPS da janela",
-            &format!("{eff_fps} FPS"),
+            &format!("FPS ({fps_tag})"),
+            &eff_fps_str,
             UiAction::StepAccountFps(id.clone(), -1),
             UiAction::StepAccountFps(id.clone(), 1),
         );
         y += 26;
 
+        let zoom_tag = if ind && acc.config.custom_zoom_pct.is_some() { "M" } else { "G" };
+        let eff_zoom = if ind {
+            acc.config.custom_zoom_pct.unwrap_or(config.global_zoom_pct)
+        } else {
+            acc.effective_zoom_pct
+        };
         self.draw_stepper_row(
             x,
             y,
             w,
-            "Zoom da página",
+            &format!("Zoom ({zoom_tag})"),
             &format!("{eff_zoom}%"),
             UiAction::StepAccountZoom(id.clone(), -10),
             UiAction::StepAccountZoom(id.clone(), 10),
         );
         y += 26;
 
-        let scale_btn = Rect::new(x, y, w, 22);
-        let scale_hov = self.push_zone(
-            scale_btn,
-            UiAction::CycleAccountRenderScale(id.clone()),
-            "Alternar escala 3D WebGL desta janela (50/65/75/100%)",
+        let q_tag = if ind && acc.config.custom_render_quality.is_some() { "M" } else { "G" };
+        let eff_q = if ind {
+            acc.config.custom_render_quality.unwrap_or(config.global_render_quality)
+        } else {
+            acc.effective_render_quality
+        };
+        self.draw_stepper_row(
+            x,
+            y,
+            w,
+            &format!("3D ({q_tag})"),
+            eff_q.label(),
+            UiAction::StepAccountRenderQuality(id.clone(), -1),
+            UiAction::StepAccountRenderQuality(id.clone(), 1),
         );
-        self.draw_button(
-            scale_btn,
-            &format!("Escala 3D WebGL desta aba: {eff_scale}%"),
-            &self.formats.f11_semi_center,
-            false,
-            scale_hov,
-            eff_scale < 100,
-        );
-        y += 30;
+        y += 26;
+
+        let st_tag = if ind && acc.config.custom_static_frame_secs.is_some() { "M" } else { "G" };
+        let st_val = if ind {
+            acc.config
+                .custom_static_frame_secs
+                .unwrap_or(config.global_static_frame_secs)
+        } else {
+            acc.effective_static_secs
+        };
+        let st_active = st_val > 0;
+
+        let mu_tag = if ind && acc.config.custom_muted.is_some() { "M" } else { "G" };
+        let mu_val = if ind {
+            acc.config.custom_muted.unwrap_or(config.global_muted)
+        } else {
+            acc.effective_muted
+        };
+
+        let row_pair: [(&str, UiAction, bool, &str); 2] = [
+            (
+                &format!("Estát ({st_tag}): {}", format_static_frame(st_val)),
+                UiAction::CycleAccountStaticFrame(id.clone()),
+                st_active,
+                "Alternar intervalo de Frame Estático desta aba (OFF/2s/5s/10s/30s)",
+            ),
+            (
+                &format!("Som ({mu_tag}): {}", if mu_val { "Mudo" } else { "Ativo" }),
+                UiAction::ToggleAccountMute(id.clone()),
+                mu_val,
+                "Mutar ou desmutar apenas esta janela",
+            ),
+        ];
+        self.draw_button_row(x, y, w, 22, 4, &row_pair);
+        y += 28;
 
         // Individual Optimization section
         let opt_btn = Rect::new(x, y, w, 26);
@@ -1546,9 +1725,6 @@ impl UiRenderer {
         y += 28;
 
         // Account history
-        if y + 18 >= bottom {
-            return;
-        }
         self.draw_text(
             "Histórico desta conta",
             Rect::new(x, y, w, 16),
@@ -1564,13 +1740,10 @@ impl UiRenderer {
                 &self.formats.f11_reg,
                 &self.brushes.text_muted,
             );
-            return;
+            return y + 18;
         }
 
-        for entry in acc.history.iter().rev() {
-            if y + 15 > bottom {
-                break;
-            }
+        for entry in acc.history.iter().rev().take(12) {
             let line = format!("{}  {}", entry.timestamp, entry.message);
             self.draw_text(
                 &line,
@@ -1580,49 +1753,124 @@ impl UiRenderer {
             );
             y += 16;
         }
+        y + 6
     }
 
-    fn draw_inspector_global(
+    fn draw_inspector_performance(
         &mut self,
         config: &AppConfig,
+        engine_restart_needed: bool,
         x: i32,
         mut y: i32,
         w: i32,
-        bottom: i32,
-    ) {
+    ) -> i32 {
+        // Section 1: Ready Profiles
         self.draw_text(
-            "Desempenho Global (Todas as Janelas)",
+            &format!("Perfis Prontos (Atual: {})", config.perf_profile.label()),
             Rect::new(x, y, w, 16),
             &self.formats.f11_semi,
             &self.brushes.text_secondary,
         );
-        y += 20;
+        y += 18;
 
-        let eco_btn = Rect::new(x, y, w, 24);
-        let eco_hov = self.push_zone(
-            eco_btn,
-            UiAction::ToggleEcoMode,
-            "Ativar ou desativar redução automática de CPU/GPU",
+        let p_row1: [(&str, UiAction, bool, &str); 2] = [
+            (
+                "Ultra Eco (PC Fraco)",
+                UiAction::ApplyPerformanceProfile(PerformanceProfile::UltraEco),
+                config.perf_profile == PerformanceProfile::UltraEco,
+                "5 FPS ativa · 1 FPS fundo · 144p · Estático 5s · Som OFF",
+            ),
+            (
+                "Idle Farm (Rec.)",
+                UiAction::ApplyPerformanceProfile(PerformanceProfile::IdleFarm),
+                config.perf_profile == PerformanceProfile::IdleFarm,
+                "10 FPS ativa · 2 FPS fundo · 360p · Estático 5s · Som OFF",
+            ),
+        ];
+        self.draw_button_row(x, y, w, 24, 4, &p_row1);
+        y += 28;
+
+        let p_row2: [(&str, UiAction, bool, &str); 2] = [
+            (
+                "Equilibrado",
+                UiAction::ApplyPerformanceProfile(PerformanceProfile::Balanced),
+                config.perf_profile == PerformanceProfile::Balanced,
+                "20 FPS ativa · 5 FPS fundo · 480p · Sem frame estático",
+            ),
+            (
+                "Fluido (60 FPS)",
+                UiAction::ApplyPerformanceProfile(PerformanceProfile::Fluid),
+                config.perf_profile == PerformanceProfile::Fluid,
+                "60 FPS nativa · 15 FPS fundo · Qualidade Nativa · Eco OFF",
+            ),
+        ];
+        self.draw_button_row(x, y, w, 24, 4, &p_row2);
+        y += 28;
+
+        let force_btn = Rect::new(x, y, w, 22);
+        let force_hov = self.push_zone(
+            force_btn,
+            UiAction::ForceGlobalToAllAccounts,
+            "Desativar modo individual em todas as abas para obedecer o Global",
         );
         self.draw_button(
-            eco_btn,
-            if config.eco_mode {
-                "Eco Mode Global: LIGADO"
-            } else {
-                "Eco Mode Global: DESLIGADO (60 FPS)"
-            },
+            force_btn,
+            "Aplicar Global em Todas as Abas",
             &self.formats.f11_semi_center,
             false,
-            eco_hov,
-            config.eco_mode,
+            force_hov,
+            false,
         );
+        y += 30;
+
+        // Section 2: Global Dynamic Controls
+        self.draw_text(
+            "Ajustes Globais (Ao Vivo)",
+            Rect::new(x, y, w, 16),
+            &self.formats.f11_semi,
+            &self.brushes.text_secondary,
+        );
+        y += 18;
+
+        let row_eco_mute: [(&str, UiAction, bool, &str); 2] = [
+            (
+                if config.eco_mode { "Eco: ON" } else { "Eco: OFF" },
+                UiAction::ToggleEcoMode,
+                config.eco_mode,
+                "Ligar/desligar Eco Global em todas as contas",
+            ),
+            (
+                if config.global_muted { "Som Global: OFF" } else { "Som Global: ON" },
+                UiAction::ToggleGlobalMute,
+                config.global_muted,
+                "Mutar ou desmutar todas as contas com 1 clique",
+            ),
+        ];
+        self.draw_button_row(x, y, w, 23, 4, &row_eco_mute);
+        y += 27;
+
+        let row_static: [(&str, UiAction, bool, &str); 2] = [
+            (
+                &format!("Estático: {}", format_static_frame(config.global_static_frame_secs)),
+                UiAction::CycleGlobalStaticFrame,
+                config.global_static_frame_secs > 0,
+                "Pausar desenho 3D deixando frame estático (OFF/2s/5s/10s/30s)",
+            ),
+            (
+                &format!("Escopo: {}", config.global_static_scope.label()),
+                UiAction::ToggleGlobalStaticScope,
+                config.global_static_scope == StaticFrameScope::AllWindows,
+                "Só abas em fundo (clique foca) vs Todas as abas (AFK total)",
+            ),
+        ];
+        self.draw_button_row(x, y, w, 23, 4, &row_static);
         y += 28;
 
         self.draw_stepper_row(
             x,
             y,
             w,
-            "FPS Janela Ativa",
+            "FPS Janela Focada",
             &format!("{} FPS", config.global_active_fps),
             UiAction::StepGlobalActiveFps(-1),
             UiAction::StepGlobalActiveFps(1),
@@ -1633,7 +1881,7 @@ impl UiRenderer {
             x,
             y,
             w,
-            "FPS Abas Secundárias",
+            "FPS Abas em Fundo",
             &format!("{} FPS", config.global_background_fps),
             UiAction::StepGlobalBackgroundFps(-1),
             UiAction::StepGlobalBackgroundFps(1),
@@ -1644,7 +1892,7 @@ impl UiRenderer {
             x,
             y,
             w,
-            "FPS Bandeja / Foco",
+            "FPS Bandeja",
             &format!("{} FPS", config.global_tray_fps),
             UiAction::StepGlobalTrayFps(-1),
             UiAction::StepGlobalTrayFps(1),
@@ -1662,51 +1910,103 @@ impl UiRenderer {
         );
         y += 26;
 
-        let scale_btn = Rect::new(x, y, w, 24);
-        let scale_hov = self.push_zone(
-            scale_btn,
-            UiAction::CycleGlobalRenderScale,
-            "Alternar escala de renderização 3D WebGL (50/65/75/100%)",
-        );
-        self.draw_button(
-            scale_btn,
-            &format!("Escala 3D WebGL Global: {}%", config.global_render_scale_pct),
-            &self.formats.f11_semi_center,
-            false,
-            scale_hov,
-            config.global_render_scale_pct < 100,
+        self.draw_stepper_row(
+            x,
+            y,
+            w,
+            "Qualidade 3D",
+            config.global_render_quality.label(),
+            UiAction::StepGlobalRenderQuality(-1),
+            UiAction::StepGlobalRenderQuality(1),
         );
         y += 32;
 
+        // Section 3: Optional WebView2 Engine Caps
         self.draw_text(
-            "Preferência da Interface (UI)",
+            "Motor WebView2 (Capagens Opcionais)",
             Rect::new(x, y, w, 16),
             &self.formats.f11_semi,
             &self.brushes.text_secondary,
         );
-        y += 20;
+        y += 18;
 
-        let ui_btn = Rect::new(x, y, w, 24);
+        let e_row1: [(&str, UiAction, bool, &str); 2] = [
+            (
+                if config.engine.low_gpu_cache { "Cache GPU/Disco*: ON" } else { "Cache GPU/Disco*: OFF" },
+                UiAction::ToggleEngineLowGpuCache,
+                config.engine.low_gpu_cache,
+                "Limita cache de disco, mídia e shaders da GPU (aplica ao reiniciar)",
+            ),
+            (
+                if config.engine.eco_webgl_context { "WebGL Eco: ON" } else { "WebGL Eco: OFF" },
+                UiAction::ToggleEngineEcoWebGl,
+                config.engine.eco_webgl_context,
+                "Força GPU low-power e desativa MSAA quando abaixo de Nativo",
+            ),
+        ];
+        self.draw_button_row(x, y, w, 23, 4, &e_row1);
+        y += 27;
+
+        let e_row2: [(&str, UiAction, bool, &str); 2] = [
+            (
+                if config.engine.optimize_v8_memory { "V8 Compacto*: ON" } else { "V8 Compacto*: OFF" },
+                UiAction::ToggleEngineOptimizeV8,
+                config.engine.optimize_v8_memory,
+                "Passa --optimize-for-size para o heap JS (aplica ao reiniciar)",
+            ),
+            (
+                if config.engine.disable_engine_audio { "Motor Mudo*: ON" } else { "Motor Mudo*: OFF" },
+                UiAction::ToggleEngineDisableAudio,
+                config.engine.disable_engine_audio,
+                "Passa --mute-audio direto no Chromium (aplica ao reiniciar)",
+            ),
+        ];
+        self.draw_button_row(x, y, w, 23, 4, &e_row2);
+        y += 26;
+
+        let engine_note = if engine_restart_needed {
+            "* Reinicie o IdleNav para aplicar alterações no motor."
+        } else {
+            "* Opções com * aplicam ao reiniciar o app."
+        };
+        let note_brush = if engine_restart_needed {
+            &self.brushes.amber
+        } else {
+            &self.brushes.text_muted
+        };
+        self.draw_text(engine_note, Rect::new(x, y, w, 16), &self.formats.f11_reg, note_brush);
+        y += 22;
+
+        // Section 4: Interface & Maintenance
+        self.draw_text(
+            "Interface & Manutenção",
+            Rect::new(x, y, w, 16),
+            &self.formats.f11_semi,
+            &self.brushes.text_secondary,
+        );
+        y += 18;
+
+        let ui_btn = Rect::new(x, y, w, 23);
         let ui_hov = self.push_zone(
             ui_btn,
             UiAction::ToggleUiAutoMode,
-            "Alternar modo Automático / Manual da UI",
+            "Alternar modo Automático (recolhe painéis em janela pequena) / Manual",
         );
         self.draw_button(
             ui_btn,
             if config.ui_auto_mode {
-                "Modo UI: Automático (foco & painéis)"
+                "Modo UI: Automático (responsivo)"
             } else {
-                "Modo UI: Manual (fixo pelo usuário)"
+                "Modo UI: Manual (painéis fixos)"
             },
             &self.formats.f11_semi_center,
             false,
             ui_hov,
             config.ui_auto_mode,
         );
-        y += 28;
+        y += 27;
 
-        let gc_auto_btn = Rect::new(x, y, w, 24);
+        let gc_auto_btn = Rect::new(x, y, w, 23);
         let gc_auto_hov = self.push_zone(
             gc_auto_btn,
             UiAction::TogglePeriodicGc,
@@ -1724,33 +2024,24 @@ impl UiRenderer {
             gc_auto_hov,
             config.periodic_gc_enabled,
         );
-        y += 32;
+        y += 27;
 
-        if y + 36 <= bottom {
-            self.draw_text(
-                "Ações Globais",
-                Rect::new(x, y, w, 16),
-                &self.formats.f11_semi,
-                &self.brushes.text_secondary,
-            );
-            y += 20;
-
-            let global_btns: [(&str, UiAction, bool, &str); 2] = [
-                (
-                    "GC Leve em Todas",
-                    UiAction::GlobalGcAll,
-                    false,
-                    "Executar GC leve em todas as abas ativas",
-                ),
-                (
-                    "Recarregar Todas",
-                    UiAction::GlobalReloadAll,
-                    false,
-                    "Recarregar todas as abas ativas",
-                ),
-            ];
-            self.draw_button_row(x, y, w, 26, 4, &global_btns);
-        }
+        let global_btns: [(&str, UiAction, bool, &str); 2] = [
+            (
+                "GC Leve em Todas",
+                UiAction::GlobalGcAll,
+                false,
+                "Executar GC leve em todas as abas ativas",
+            ),
+            (
+                "Recarregar Todas",
+                UiAction::GlobalReloadAll,
+                false,
+                "Recarregar todas as abas ativas",
+            ),
+        ];
+        self.draw_button_row(x, y, w, 25, 4, &global_btns);
+        y + 32
     }
 
     fn draw_inspector_extensions(
@@ -1760,8 +2051,8 @@ impl UiRenderer {
         x: i32,
         mut y: i32,
         w: i32,
-        bottom: i32,
-    ) {
+        _bottom: i32,
+    ) -> i32 {
         let add_btn = Rect::new(x, y, w, 28);
         let add_hovered = self.push_zone(
             add_btn,
@@ -1795,14 +2086,11 @@ impl UiRenderer {
                 &self.formats.f12_reg_center_wrap,
                 &self.brushes.text_muted,
             );
-            return;
+            return y + 60;
         }
 
         let online = acc.status.is_active() && !acc.loaded_extensions.is_empty();
         for ext in fallback_exts {
-            if y + 54 > bottom {
-                break;
-            }
             let card = Rect::new(x, y, w, 52);
             self.fill_rounded(card, 6.0, &self.brushes.card_bg);
             self.stroke_rounded(card, 6.0, &self.brushes.border, 1.0);
@@ -1892,6 +2180,7 @@ impl UiRenderer {
 
             y += 58;
         }
+        y + 6
     }
 
     fn draw_status_bar(&self, rect: Rect, config: &AppConfig, global: &GlobalTelemetry) {
@@ -1899,16 +2188,18 @@ impl UiRenderer {
         self.draw_h_line(rect.x as f32, rect.right() as f32, rect.y as f32 + 0.5);
 
         let left_text = format!(
-            "UI: {} · Eco: {} · FPS: {}/{}/{} · 3D: {}% · Zoom: {}%",
-            if config.ui_auto_mode { "Auto" } else { "Manual" },
+            "{} · Eco: {} · FPS {}/{}/{} · 3D: {} · Estát: {} · Zoom {}% · Som: {}",
+            config.perf_profile.label(),
             if config.eco_mode { "ON" } else { "OFF" },
             config.global_active_fps,
             config.global_background_fps,
             config.global_tray_fps,
-            config.global_render_scale_pct,
-            config.global_zoom_pct
+            config.global_render_quality.label(),
+            format_static_frame(config.global_static_frame_secs),
+            config.global_zoom_pct,
+            if config.global_muted { "OFF" } else { "ON" },
         );
-        let left_w = (rect.w / 2).max(160);
+        let left_w = (rect.w * 58 / 100).max(200);
         self.draw_text(
             &left_text,
             Rect::new(rect.x + 12, rect.y, left_w, rect.h),
@@ -1919,10 +2210,11 @@ impl UiRenderer {
         let right_w = (rect.w - left_w - 24).max(0);
         if right_w > 60 {
             let total_str = crate::monitor::format_memory_mb(global.total_ram_mb);
+            let engine_mb = global.gpu_mb + global.shared_webview_mb;
             let telemetry_text = format!(
-                "App: {:.0} MB · GPU: {:.0} MB · Total: {} · CPU: {:.1}% · v0.2.0",
+                "App: {:.0} MB · WebView2: {:.0} MB · Total: {} · CPU: {:.1}% · v0.3.0",
                 global.app_shell_mb,
-                global.gpu_mb,
+                engine_mb,
                 total_str,
                 global.total_cpu_pct
             );

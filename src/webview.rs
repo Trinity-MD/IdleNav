@@ -11,8 +11,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Controller2, ICoreWebView2Environment, ICoreWebView2Environment10,
     ICoreWebView2Environment13, ICoreWebView2Environment8, ICoreWebView2EnvironmentOptions,
     ICoreWebView2FrameInfo2, ICoreWebView2Profile7, ICoreWebView2_13, ICoreWebView2_20,
-    COREWEBVIEW2_COLOR, COREWEBVIEW2_FRAME_KIND, COREWEBVIEW2_FRAME_KIND_MAIN_FRAME,
-    COREWEBVIEW2_PROCESS_FAILED_KIND,
+    ICoreWebView2_8, COREWEBVIEW2_COLOR, COREWEBVIEW2_FRAME_KIND,
+    COREWEBVIEW2_FRAME_KIND_MAIN_FRAME, COREWEBVIEW2_PROCESS_FAILED_KIND,
     COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
@@ -66,14 +66,6 @@ const DARK_BG_WEBVIEW: COREWEBVIEW2_COLOR = COREWEBVIEW2_COLOR {
     B: 0x14,
 };
 
-const ALWAYS_ACTIVE_BROWSER_ARGS: &str = "\
-    --disable-background-timer-throttling \
-    --disable-renderer-backgrounding \
-    --disable-backgrounding-occluded-windows \
-    --disable-features=CalculateNativeWinOcclusion,BackForwardCache,Translate,MediaRouter \
-    --js-flags=\"--optimize-for-size\" \
-    --autoplay-policy=no-user-gesture-required";
-
 const KEEP_ALIVE_SCRIPT: &str = include_str!("keep_alive.js");
 
 static REGISTER_CLASSES_ONCE: Once = Once::new();
@@ -110,6 +102,9 @@ pub enum WebViewEvent {
         message: String,
     },
     AccountFocused {
+        account_id: String,
+    },
+    AccountLostFocus {
         account_id: String,
     },
     ProcessSnapshot(WebViewProcessSnapshot),
@@ -157,10 +152,13 @@ struct AccountRuntimeEntry {
     process_failed_token: Option<i64>,
     nav_completed_token: Option<i64>,
     got_focus_token: Option<i64>,
+    lost_focus_token: Option<i64>,
     target_fps: Rc<Cell<u32>>,
     zoom_pct: Rc<Cell<u32>>,
-    render_scale_pct: Rc<Cell<u32>>,
+    render_quality_height: Rc<Cell<u32>>,
     eco_webgl: Rc<Cell<bool>>,
+    static_interval_ms: Rc<Cell<u32>>,
+    muted: Rc<Cell<bool>>,
     popout_hwnd: Rc<Cell<isize>>,
     detached: Arc<AtomicBool>,
 }
@@ -210,15 +208,15 @@ impl WebViewManager {
     }
 
     /// Creates the single shared `ICoreWebView2Environment` asynchronously with
-    /// background-throttling disabled and browser extensions enabled.
-    pub fn init_environment(&mut self) -> windows_core::Result<()> {
+    /// background-throttling disabled, optional engine caps, and browser extensions enabled.
+    pub fn init_environment(&mut self, browser_args: &str) -> windows_core::Result<()> {
         let _ = ensure_app_dirs();
         let data_dir = webview_data_dir();
         let data_dir_w = to_wide(&data_dir.to_string_lossy());
 
         let opts = CoreWebView2EnvironmentOptions::default();
         unsafe {
-            opts.set_additional_browser_arguments(ALWAYS_ACTIVE_BROWSER_ARGS.to_string());
+            opts.set_additional_browser_arguments(browser_args.to_string());
             opts.set_are_browser_extensions_enabled(true);
         }
         let env_opts: ICoreWebView2EnvironmentOptions = opts.into();
@@ -295,8 +293,10 @@ impl WebViewManager {
         let controller_cell = Rc::new(RefCell::new(None));
         let target_fps_cell = Rc::new(Cell::new(10));
         let zoom_pct_cell = Rc::new(Cell::new(100));
-        let scale_pct_cell = Rc::new(Cell::new(65));
+        let quality_height_cell = Rc::new(Cell::new(360));
         let eco_webgl_cell = Rc::new(Cell::new(true));
+        let static_ms_cell = Rc::new(Cell::new(0));
+        let muted_cell = Rc::new(Cell::new(true));
         {
             let mut map = self.accounts.borrow_mut();
             map.insert(
@@ -309,10 +309,13 @@ impl WebViewManager {
                     process_failed_token: None,
                     nav_completed_token: None,
                     got_focus_token: None,
+                    lost_focus_token: None,
                     target_fps: Rc::clone(&target_fps_cell),
                     zoom_pct: Rc::clone(&zoom_pct_cell),
-                    render_scale_pct: Rc::clone(&scale_pct_cell),
+                    render_quality_height: Rc::clone(&quality_height_cell),
                     eco_webgl: Rc::clone(&eco_webgl_cell),
+                    static_interval_ms: Rc::clone(&static_ms_cell),
+                    muted: Rc::clone(&muted_cell),
                     popout_hwnd: Rc::new(Cell::new(0)),
                     detached: Arc::new(AtomicBool::new(false)),
                 },
@@ -486,29 +489,76 @@ impl WebViewManager {
         }
     }
 
-    /// Updates the in-page WebGL backing render scale (`50..=100` %) and low-power / no-MSAA flag.
-    pub fn set_account_render_scale(&self, account_id: &str, scale_pct: u32, eco_webgl: bool) {
-        let clamped = scale_pct.clamp(50, 100);
-        let (scale_cell, eco_cell, wv_opt) = {
+    /// Updates the in-page WebGL backing target resolution height (`0` = Native, `144..=1080`)
+    /// and low-power / no-MSAA flag.
+    pub fn set_account_render_quality(
+        &self,
+        account_id: &str,
+        height_px: u32,
+        eco_webgl: bool,
+    ) {
+        let (q_cell, eco_cell, wv_opt) = {
             let map = self.accounts.borrow();
             let Some(entry) = map.get(account_id) else {
                 return;
             };
             (
-                Rc::clone(&entry.render_scale_pct),
+                Rc::clone(&entry.render_quality_height),
                 Rc::clone(&entry.eco_webgl),
                 entry.webview.clone(),
             )
         };
 
-        if scale_cell.get() == clamped && eco_cell.get() == eco_webgl {
+        if q_cell.get() == height_px && eco_cell.get() == eco_webgl {
             return;
         }
-        scale_cell.set(clamped);
+        q_cell.set(height_px);
         eco_cell.set(eco_webgl);
 
         if let Some(wv) = wv_opt {
-            apply_render_scale_script(&wv, clamped, eco_webgl);
+            apply_render_quality_script(&wv, height_px, eco_webgl);
+        }
+    }
+
+    /// Updates the WebGL Static Frame draw-skip interval (`0` = disabled, `>0` = ms between 3D draws).
+    pub fn set_account_static_interval(&self, account_id: &str, interval_ms: u32) {
+        let (static_cell, wv_opt) = {
+            let map = self.accounts.borrow();
+            let Some(entry) = map.get(account_id) else {
+                return;
+            };
+            (Rc::clone(&entry.static_interval_ms), entry.webview.clone())
+        };
+
+        if static_cell.get() == interval_ms {
+            return;
+        }
+        static_cell.set(interval_ms);
+
+        if let Some(wv) = wv_opt {
+            apply_static_interval_script(&wv, interval_ms);
+        }
+    }
+
+    /// Mutes or unmutes an active account natively via `ICoreWebView2_8::SetIsMuted`
+    /// plus in-page WebAudio suspension.
+    pub fn set_account_muted(&self, account_id: &str, muted: bool) {
+        let (muted_cell, wv_opt) = {
+            let map = self.accounts.borrow();
+            let Some(entry) = map.get(account_id) else {
+                return;
+            };
+            (Rc::clone(&entry.muted), entry.webview.clone())
+        };
+
+        if muted_cell.get() == muted {
+            return;
+        }
+        muted_cell.set(muted);
+
+        if let Some(wv) = wv_opt {
+            apply_native_mute(&wv, muted);
+            apply_muted_script(&wv, muted);
         }
     }
 
@@ -1229,14 +1279,28 @@ fn on_account_controller_created(
             .filter(|e| e.generation == generation)
             .map(|e| {
                 (
+                    e.controller.borrow().clone(),
                     e.target_fps.get(),
-                    e.render_scale_pct.get(),
+                    e.zoom_pct.get().clamp(50, 150),
+                    e.render_quality_height.get(),
                     e.eco_webgl.get(),
+                    e.static_interval_ms.get(),
+                    e.muted.get(),
                 )
             });
-        if let (Some((fps, scale_pct, eco_webgl)), Some(wv)) = (policy, wv_opt) {
+        if let (Some((ctrl_opt, fps, zoom_pct, quality_h, eco_webgl, static_ms, muted)), Some(wv)) =
+            (policy, wv_opt)
+        {
+            if let Some(c) = ctrl_opt {
+                unsafe {
+                    let _ = c.SetZoomFactor(zoom_pct as f64 / 100.0);
+                }
+            }
+            apply_native_mute(&wv, muted);
             apply_target_fps_script(&wv, fps);
-            apply_render_scale_script(&wv, scale_pct, eco_webgl);
+            apply_render_quality_script(&wv, quality_h, eco_webgl);
+            apply_static_interval_script(&wv, static_ms);
+            apply_muted_script(&wv, muted);
         }
         Ok(())
     }));
@@ -1260,6 +1324,24 @@ fn on_account_controller_created(
     }));
     let focus_ok = unsafe { ctrl.add_GotFocus(&focus_handler, &mut focus_token) }.is_ok();
 
+    let mut lost_token = 0i64;
+    let lost_acc_id = account_id.to_string();
+    let lost_accounts = Rc::clone(accounts);
+    let lost_events = events.clone();
+    let lost_handler = FocusChangedEventHandler::create(Box::new(move |_ctrl_opt, _args| {
+        let is_current = lost_accounts
+            .borrow()
+            .get(&lost_acc_id)
+            .is_some_and(|e| e.generation == generation);
+        if is_current {
+            lost_events.emit(WebViewEvent::AccountLostFocus {
+                account_id: lost_acc_id.clone(),
+            });
+        }
+        Ok(())
+    }));
+    let lost_ok = unsafe { ctrl.add_LostFocus(&lost_handler, &mut lost_token) }.is_ok();
+
     let frame_id = webview.cast::<ICoreWebView2_20>().ok().and_then(|wv20| {
         let mut fid = 0u32;
         unsafe { wv20.FrameId(&mut fid).ok().map(|_| fid) }
@@ -1276,7 +1358,7 @@ fn on_account_controller_created(
     };
 
     // Store controller and webview before dropping the borrow and calling COM async methods.
-    let (initial_fps, initial_zoom, initial_scale, initial_eco) = {
+    let (initial_fps, initial_quality, initial_eco, initial_static_ms, initial_muted) = {
         let mut map = accounts.borrow_mut();
         let Some(entry) = map.get_mut(account_id) else {
             unsafe {
@@ -1291,26 +1373,34 @@ fn on_account_controller_created(
             return;
         }
         let zoom_pct = entry.zoom_pct.get().clamp(50, 150);
+        let muted = entry.muted.get();
         unsafe {
             let _ = ctrl.SetZoomFactor(zoom_pct as f64 / 100.0);
         }
+        apply_native_mute(&webview, muted);
         *entry.controller.borrow_mut() = Some(ctrl);
         entry.webview = Some(webview.clone());
         entry.process_failed_token = if pf_ok { Some(pf_token) } else { None };
         entry.nav_completed_token = if nav_ok { Some(nav_token) } else { None };
         entry.got_focus_token = if focus_ok { Some(focus_token) } else { None };
+        entry.lost_focus_token = if lost_ok { Some(lost_token) } else { None };
         (
             entry.target_fps.get(),
-            zoom_pct,
-            entry.render_scale_pct.get(),
+            entry.render_quality_height.get(),
             entry.eco_webgl.get(),
+            entry.static_interval_ms.get(),
+            muted,
         )
     };
-    let _ = initial_zoom;
 
-    // Inject keep_alive.js BEFORE Navigate so visibility/rAF/WebGL hooks are guaranteed active on document creation.
+    // Inject keep_alive.js BEFORE Navigate so visibility/rAF/WebGL/Audio hooks are active on document creation.
     let bootstrap_script = format!(
-        "window.__idlenavInitialFps = {initial_fps};\nwindow.__idlenavInitialScale = {initial_scale};\nwindow.__idlenavInitialEco = {initial_eco};\n{KEEP_ALIVE_SCRIPT}"
+        "window.__idlenavInitialFps = {initial_fps};\n\
+         window.__idlenavInitialQualityHeight = {initial_quality};\n\
+         window.__idlenavInitialEco = {initial_eco};\n\
+         window.__idlenavInitialStaticMs = {initial_static_ms};\n\
+         window.__idlenavInitialMuted = {initial_muted};\n\
+         {KEEP_ALIVE_SCRIPT}"
     );
     let js_w = to_wide(&bootstrap_script);
     let nav_wv = webview.clone();
@@ -1516,14 +1606,41 @@ fn apply_target_fps_script(webview: &ICoreWebView2, fps: u32) {
     }
 }
 
-fn apply_render_scale_script(webview: &ICoreWebView2, scale_pct: u32, eco_webgl: bool) {
+fn apply_render_quality_script(webview: &ICoreWebView2, height_px: u32, eco_webgl: bool) {
     let script = format!(
-        "window.__idlenavSetRenderScale && window.__idlenavSetRenderScale({scale_pct}, {eco_webgl});"
+        "window.__idlenavSetRenderQuality && window.__idlenavSetRenderQuality({height_px}, {eco_webgl});"
     );
     let script_w = to_wide(&script);
     let handler = ExecuteScriptCompletedHandler::create(Box::new(|_res, _json| Ok(())));
     unsafe {
         let _ = webview.ExecuteScript(PCWSTR(script_w.as_ptr()), &handler);
+    }
+}
+
+fn apply_static_interval_script(webview: &ICoreWebView2, interval_ms: u32) {
+    let script =
+        format!("window.__idlenavSetStaticInterval && window.__idlenavSetStaticInterval({interval_ms});");
+    let script_w = to_wide(&script);
+    let handler = ExecuteScriptCompletedHandler::create(Box::new(|_res, _json| Ok(())));
+    unsafe {
+        let _ = webview.ExecuteScript(PCWSTR(script_w.as_ptr()), &handler);
+    }
+}
+
+fn apply_muted_script(webview: &ICoreWebView2, muted: bool) {
+    let script = format!("window.__idlenavSetMuted && window.__idlenavSetMuted({muted});");
+    let script_w = to_wide(&script);
+    let handler = ExecuteScriptCompletedHandler::create(Box::new(|_res, _json| Ok(())));
+    unsafe {
+        let _ = webview.ExecuteScript(PCWSTR(script_w.as_ptr()), &handler);
+    }
+}
+
+fn apply_native_mute(webview: &ICoreWebView2, muted: bool) {
+    if let Ok(wv8) = webview.cast::<ICoreWebView2_8>() {
+        unsafe {
+            let _ = wv8.SetIsMuted(muted);
+        }
     }
 }
 
@@ -1546,6 +1663,11 @@ fn cleanup_account_entry(entry: AccountRuntimeEntry, main_hwnd: HWND) {
         if let Some(token) = entry.got_focus_token {
             unsafe {
                 let _ = ctrl.remove_GotFocus(token);
+            }
+        }
+        if let Some(token) = entry.lost_focus_token {
+            unsafe {
+                let _ = ctrl.remove_LostFocus(token);
             }
         }
         unsafe {

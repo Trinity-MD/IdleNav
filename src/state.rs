@@ -1,4 +1,4 @@
-use crate::config::{AccountConfig, LayoutMode};
+use crate::config::{AccountConfig, LayoutMode, PerformanceProfile, RenderQuality};
 use chrono::Local;
 use std::collections::VecDeque;
 use std::time::Instant;
@@ -65,7 +65,10 @@ pub struct AccountRuntime {
     pub is_detached: bool,
     pub target_fps: u32,
     pub effective_zoom_pct: u32,
-    pub effective_render_scale_pct: u32,
+    pub effective_render_quality: RenderQuality,
+    pub effective_static_secs: u32,
+    pub effective_muted: bool,
+    pub is_webview_focused: bool,
     pub loaded_extensions: Vec<LoadedExtensionInfo>,
 }
 
@@ -85,7 +88,10 @@ impl AccountRuntime {
             is_detached: false,
             target_fps: 10,
             effective_zoom_pct: 100,
-            effective_render_scale_pct: 65,
+            effective_render_quality: RenderQuality::P360,
+            effective_static_secs: 0,
+            effective_muted: true,
+            is_webview_focused: false,
             loaded_extensions: Vec::new(),
         }
     }
@@ -157,7 +163,7 @@ pub struct GlobalTelemetry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InspectorTab {
     Account,
-    Global,
+    Performance,
     Extensions,
 }
 
@@ -179,10 +185,13 @@ pub enum UiAction {
     OptimizeAccount(String),
     LightGcAccount(String),
     ToggleAutoOptimize(String),
-    ToggleAccountCustomPerf(String),
+    ToggleAccountIndividual(String),
+    ClearAccountOverrides(String),
     StepAccountFps(String, i32),
     StepAccountZoom(String, i32),
-    CycleAccountRenderScale(String),
+    StepAccountRenderQuality(String, i32),
+    CycleAccountStaticFrame(String),
+    ToggleAccountMute(String),
     DetachOrReattachAccount(String),
     FocusAccount(String),
     SetLayoutMode(LayoutMode),
@@ -196,14 +205,24 @@ pub enum UiAction {
         url: String,
         title: String,
     },
+    ApplyPerformanceProfile(PerformanceProfile),
+    ForceGlobalToAllAccounts,
     ToggleEcoMode,
+    ToggleGlobalMute,
+    ToggleStaticAfkAll,
+    CycleGlobalStaticFrame,
+    ToggleGlobalStaticScope,
     StepGlobalActiveFps(i32),
     StepGlobalBackgroundFps(i32),
     StepGlobalTrayFps(i32),
     StepGlobalZoom(i32),
-    CycleGlobalRenderScale,
+    StepGlobalRenderQuality(i32),
     ToggleUiAutoMode,
     TogglePeriodicGc,
+    ToggleEngineLowGpuCache,
+    ToggleEngineEcoWebGl,
+    ToggleEngineOptimizeV8,
+    ToggleEngineDisableAudio,
     GlobalGcAll,
     GlobalReloadAll,
     MinimizeToTray,

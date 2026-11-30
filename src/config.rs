@@ -8,13 +8,13 @@ pub const DEFAULT_GROUP: &str = "Principal";
 pub const DEFAULT_AUTO_OPTIMIZE_THRESHOLD_MB: u32 = 700;
 pub const DEFAULT_PERIODIC_GC_INTERVAL_SECS: u64 = 600;
 pub const DEFAULT_GLOBAL_ACTIVE_FPS: u32 = 10;
-pub const DEFAULT_GLOBAL_BACKGROUND_FPS: u32 = 3;
-pub const DEFAULT_GLOBAL_TRAY_FPS: u32 = 2;
+pub const DEFAULT_GLOBAL_BACKGROUND_FPS: u32 = 2;
+pub const DEFAULT_GLOBAL_TRAY_FPS: u32 = 1;
 pub const DEFAULT_ZOOM_PCT: u32 = 100;
-pub const DEFAULT_RENDER_SCALE_PCT: u32 = 65;
+pub const DEFAULT_STATIC_FRAME_SECS: u32 = 5;
 
 pub const FPS_STEPS: &[u32] = &[1, 2, 3, 5, 8, 10, 12, 15, 20, 30, 60];
-pub const RENDER_SCALE_STEPS: &[u32] = &[50, 65, 75, 100];
+pub const STATIC_FRAME_STEPS: &[u32] = &[0, 2, 5, 10, 30];
 
 pub fn step_fps(current: u32, delta: i32) -> u32 {
     let eff = if current == 0 { 60 } else { current };
@@ -38,12 +38,182 @@ pub fn step_zoom(current: u32, delta: i32) -> u32 {
     (current as i32 + delta).clamp(50, 150) as u32
 }
 
-pub fn cycle_render_scale(current: u32) -> u32 {
-    let pos = RENDER_SCALE_STEPS
+pub fn cycle_static_frame_secs(current: u32) -> u32 {
+    let pos = STATIC_FRAME_STEPS
         .iter()
         .position(|&v| v == current)
-        .unwrap_or(1);
-    RENDER_SCALE_STEPS[(pos + 1) % RENDER_SCALE_STEPS.len()]
+        .unwrap_or(0);
+    STATIC_FRAME_STEPS[(pos + 1) % STATIC_FRAME_STEPS.len()]
+}
+
+pub fn format_static_frame(secs: u32) -> String {
+    if secs == 0 {
+        "OFF".to_string()
+    } else {
+        format!("{secs}s")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PerformanceProfile {
+    UltraEco,
+    IdleFarm,
+    Balanced,
+    Fluid,
+    Custom,
+}
+
+impl Default for PerformanceProfile {
+    fn default() -> Self {
+        Self::IdleFarm
+    }
+}
+
+impl PerformanceProfile {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::UltraEco => "Ultra Eco",
+            Self::IdleFarm => "Idle Farm",
+            Self::Balanced => "Equilibrado",
+            Self::Fluid => "Fluido",
+            Self::Custom => "Personalizado",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RenderQuality {
+    Native,
+    P1080,
+    P720,
+    P480,
+    P360,
+    P240,
+    P144,
+}
+
+impl Default for RenderQuality {
+    fn default() -> Self {
+        Self::P360
+    }
+}
+
+impl RenderQuality {
+    const ORDER: [Self; 7] = [
+        Self::P144,
+        Self::P240,
+        Self::P360,
+        Self::P480,
+        Self::P720,
+        Self::P1080,
+        Self::Native,
+    ];
+
+    pub fn target_height(self) -> u32 {
+        match self {
+            Self::Native => 0,
+            Self::P1080 => 1080,
+            Self::P720 => 720,
+            Self::P480 => 480,
+            Self::P360 => 360,
+            Self::P240 => 240,
+            Self::P144 => 144,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Native => "Nativo",
+            Self::P1080 => "1080p",
+            Self::P720 => "720p",
+            Self::P480 => "480p",
+            Self::P360 => "360p",
+            Self::P240 => "240p",
+            Self::P144 => "144p",
+        }
+    }
+
+    pub fn step(self, delta: i32) -> Self {
+        let idx = Self::ORDER.iter().position(|&q| q == self).unwrap_or(2);
+        let next = if delta > 0 {
+            (idx + 1).min(Self::ORDER.len() - 1)
+        } else if delta < 0 {
+            idx.saturating_sub(1)
+        } else {
+            idx
+        };
+        Self::ORDER[next]
+    }
+
+    pub fn cycle_next(self) -> Self {
+        let idx = Self::ORDER.iter().position(|&q| q == self).unwrap_or(2);
+        Self::ORDER[(idx + 1) % Self::ORDER.len()]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StaticFrameScope {
+    BackgroundOnly,
+    AllWindows,
+}
+
+impl Default for StaticFrameScope {
+    fn default() -> Self {
+        Self::BackgroundOnly
+    }
+}
+
+impl StaticFrameScope {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::BackgroundOnly => "Só fundo",
+            Self::AllWindows => "Todas (AFK)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EngineConfig {
+    pub low_gpu_cache: bool,
+    pub eco_webgl_context: bool,
+    pub optimize_v8_memory: bool,
+    pub disable_engine_audio: bool,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            low_gpu_cache: true,
+            eco_webgl_context: true,
+            optimize_v8_memory: true,
+            disable_engine_audio: false,
+        }
+    }
+}
+
+impl EngineConfig {
+    pub fn build_browser_args(&self) -> String {
+        let mut args = vec![
+            "--disable-background-timer-throttling",
+            "--disable-renderer-backgrounding",
+            "--disable-backgrounding-occluded-windows",
+            "--disable-features=CalculateNativeWinOcclusion,BackForwardCache,Translate,MediaRouter",
+            "--autoplay-policy=no-user-gesture-required",
+        ];
+        if self.low_gpu_cache {
+            args.push("--disk-cache-size=33554432");
+            args.push("--media-cache-size=16777216");
+            args.push("--gpu-program-cache-size-kb=16384");
+        }
+        if self.optimize_v8_memory {
+            args.push("--js-flags=\"--optimize-for-size\"");
+        }
+        if self.disable_engine_audio {
+            args.push("--mute-audio");
+        }
+        args.join(" ")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,13 +242,17 @@ pub struct AccountConfig {
     pub auto_optimize_enabled: bool,
     pub auto_optimize_threshold_mb: u32,
     #[serde(default)]
-    pub use_custom_perf: bool,
-    #[serde(default = "default_active_fps")]
-    pub custom_fps: u32,
-    #[serde(default = "default_zoom_pct")]
-    pub custom_zoom_pct: u32,
-    #[serde(default = "default_render_scale_pct")]
-    pub custom_render_scale_pct: u32,
+    pub custom_perf_enabled: bool,
+    #[serde(default)]
+    pub custom_fps: Option<u32>,
+    #[serde(default)]
+    pub custom_zoom_pct: Option<u32>,
+    #[serde(default)]
+    pub custom_render_quality: Option<RenderQuality>,
+    #[serde(default)]
+    pub custom_static_frame_secs: Option<u32>,
+    #[serde(default)]
+    pub custom_muted: Option<bool>,
 }
 
 impl Default for AccountConfig {
@@ -94,10 +268,12 @@ impl Default for AccountConfig {
             auto_start: true,
             auto_optimize_enabled: false,
             auto_optimize_threshold_mb: DEFAULT_AUTO_OPTIMIZE_THRESHOLD_MB,
-            use_custom_perf: false,
-            custom_fps: DEFAULT_GLOBAL_ACTIVE_FPS,
-            custom_zoom_pct: DEFAULT_ZOOM_PCT,
-            custom_render_scale_pct: DEFAULT_RENDER_SCALE_PCT,
+            custom_perf_enabled: false,
+            custom_fps: None,
+            custom_zoom_pct: None,
+            custom_render_quality: None,
+            custom_static_frame_secs: None,
+            custom_muted: None,
         }
     }
 }
@@ -130,10 +306,12 @@ impl AccountConfig {
             auto_start: true,
             auto_optimize_enabled: false,
             auto_optimize_threshold_mb: DEFAULT_AUTO_OPTIMIZE_THRESHOLD_MB,
-            use_custom_perf: false,
-            custom_fps: DEFAULT_GLOBAL_ACTIVE_FPS,
-            custom_zoom_pct: DEFAULT_ZOOM_PCT,
-            custom_render_scale_pct: DEFAULT_RENDER_SCALE_PCT,
+            custom_perf_enabled: false,
+            custom_fps: None,
+            custom_zoom_pct: None,
+            custom_render_quality: None,
+            custom_static_frame_secs: None,
+            custom_muted: None,
         }
     }
 }
@@ -180,8 +358,8 @@ fn default_zoom_pct() -> u32 {
     DEFAULT_ZOOM_PCT
 }
 
-fn default_render_scale_pct() -> u32 {
-    DEFAULT_RENDER_SCALE_PCT
+fn default_static_frame_secs() -> u32 {
+    DEFAULT_STATIC_FRAME_SECS
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,6 +374,8 @@ pub struct AppConfig {
     pub minimize_to_tray_on_close: bool,
     pub periodic_gc_enabled: bool,
     pub periodic_gc_interval_secs: u64,
+    #[serde(default)]
+    pub perf_profile: PerformanceProfile,
     #[serde(default = "default_true")]
     pub eco_mode: bool,
     #[serde(default = "default_active_fps")]
@@ -206,10 +386,18 @@ pub struct AppConfig {
     pub global_tray_fps: u32,
     #[serde(default = "default_zoom_pct")]
     pub global_zoom_pct: u32,
-    #[serde(default = "default_render_scale_pct")]
-    pub global_render_scale_pct: u32,
+    #[serde(default)]
+    pub global_render_quality: RenderQuality,
+    #[serde(default = "default_static_frame_secs")]
+    pub global_static_frame_secs: u32,
+    #[serde(default)]
+    pub global_static_scope: StaticFrameScope,
+    #[serde(default = "default_true")]
+    pub global_muted: bool,
     #[serde(default = "default_true")]
     pub ui_auto_mode: bool,
+    #[serde(default)]
+    pub engine: EngineConfig,
 }
 
 impl Default for AppConfig {
@@ -224,13 +412,75 @@ impl Default for AppConfig {
             minimize_to_tray_on_close: false,
             periodic_gc_enabled: true,
             periodic_gc_interval_secs: DEFAULT_PERIODIC_GC_INTERVAL_SECS,
+            perf_profile: PerformanceProfile::IdleFarm,
             eco_mode: true,
             global_active_fps: DEFAULT_GLOBAL_ACTIVE_FPS,
             global_background_fps: DEFAULT_GLOBAL_BACKGROUND_FPS,
             global_tray_fps: DEFAULT_GLOBAL_TRAY_FPS,
             global_zoom_pct: DEFAULT_ZOOM_PCT,
-            global_render_scale_pct: DEFAULT_RENDER_SCALE_PCT,
+            global_render_quality: RenderQuality::P360,
+            global_static_frame_secs: DEFAULT_STATIC_FRAME_SECS,
+            global_static_scope: StaticFrameScope::BackgroundOnly,
+            global_muted: true,
             ui_auto_mode: true,
+            engine: EngineConfig::default(),
+        }
+    }
+}
+
+impl AppConfig {
+    pub fn apply_profile(&mut self, profile: PerformanceProfile) {
+        self.perf_profile = profile;
+        match profile {
+            PerformanceProfile::UltraEco => {
+                self.eco_mode = true;
+                self.global_active_fps = 5;
+                self.global_background_fps = 1;
+                self.global_tray_fps = 1;
+                self.global_render_quality = RenderQuality::P144;
+                self.global_static_frame_secs = 5;
+                self.global_static_scope = StaticFrameScope::BackgroundOnly;
+                self.global_muted = true;
+                self.engine.low_gpu_cache = true;
+                self.engine.eco_webgl_context = true;
+                self.engine.optimize_v8_memory = true;
+            }
+            PerformanceProfile::IdleFarm => {
+                self.eco_mode = true;
+                self.global_active_fps = 10;
+                self.global_background_fps = 2;
+                self.global_tray_fps = 1;
+                self.global_render_quality = RenderQuality::P360;
+                self.global_static_frame_secs = 5;
+                self.global_static_scope = StaticFrameScope::BackgroundOnly;
+                self.global_muted = true;
+                self.engine.low_gpu_cache = true;
+                self.engine.eco_webgl_context = true;
+                self.engine.optimize_v8_memory = true;
+            }
+            PerformanceProfile::Balanced => {
+                self.eco_mode = true;
+                self.global_active_fps = 20;
+                self.global_background_fps = 5;
+                self.global_tray_fps = 2;
+                self.global_render_quality = RenderQuality::P480;
+                self.global_static_frame_secs = 0;
+                self.global_static_scope = StaticFrameScope::BackgroundOnly;
+                self.global_muted = false;
+                self.engine.eco_webgl_context = true;
+            }
+            PerformanceProfile::Fluid => {
+                self.eco_mode = false;
+                self.global_active_fps = 60;
+                self.global_background_fps = 15;
+                self.global_tray_fps = 3;
+                self.global_render_quality = RenderQuality::Native;
+                self.global_static_frame_secs = 0;
+                self.global_static_scope = StaticFrameScope::BackgroundOnly;
+                self.global_muted = false;
+                self.engine.eco_webgl_context = false;
+            }
+            PerformanceProfile::Custom => {}
         }
     }
 }
@@ -281,9 +531,15 @@ impl AppConfig {
                         if acc.auto_optimize_threshold_mb < 128 {
                             acc.auto_optimize_threshold_mb = DEFAULT_AUTO_OPTIMIZE_THRESHOLD_MB;
                         }
-                        acc.custom_fps = acc.custom_fps.clamp(1, 60);
-                        acc.custom_zoom_pct = acc.custom_zoom_pct.clamp(50, 150);
-                        acc.custom_render_scale_pct = acc.custom_render_scale_pct.clamp(50, 100);
+                        if let Some(fps) = acc.custom_fps.as_mut() {
+                            *fps = (*fps).clamp(1, 60);
+                        }
+                        if let Some(zoom) = acc.custom_zoom_pct.as_mut() {
+                            *zoom = (*zoom).clamp(50, 150);
+                        }
+                        if let Some(secs) = acc.custom_static_frame_secs.as_mut() {
+                            *secs = (*secs).clamp(0, 60);
+                        }
                     }
                     if cfg.periodic_gc_interval_secs < 30 {
                         cfg.periodic_gc_interval_secs = DEFAULT_PERIODIC_GC_INTERVAL_SECS;
@@ -292,7 +548,7 @@ impl AppConfig {
                     cfg.global_background_fps = cfg.global_background_fps.clamp(1, 60);
                     cfg.global_tray_fps = cfg.global_tray_fps.clamp(1, 60);
                     cfg.global_zoom_pct = cfg.global_zoom_pct.clamp(50, 150);
-                    cfg.global_render_scale_pct = cfg.global_render_scale_pct.clamp(50, 100);
+                    cfg.global_static_frame_secs = cfg.global_static_frame_secs.clamp(0, 60);
                     cfg
                 }
                 Err(_) => Self::default(),
@@ -442,18 +698,21 @@ mod tests {
         // Existing config JSON without new fields defaults gracefully.
         let legacy: AppConfig = serde_json::from_str(r#"{"accounts":[{"name":"Old"}]}"#).unwrap();
         assert!(legacy.eco_mode);
+        assert_eq!(legacy.perf_profile, PerformanceProfile::IdleFarm);
         assert_eq!(legacy.global_active_fps, DEFAULT_GLOBAL_ACTIVE_FPS);
         assert_eq!(legacy.global_background_fps, DEFAULT_GLOBAL_BACKGROUND_FPS);
         assert_eq!(legacy.global_tray_fps, DEFAULT_GLOBAL_TRAY_FPS);
         assert_eq!(legacy.global_zoom_pct, DEFAULT_ZOOM_PCT);
-        assert_eq!(legacy.global_render_scale_pct, DEFAULT_RENDER_SCALE_PCT);
+        assert_eq!(legacy.global_render_quality, RenderQuality::P360);
+        assert_eq!(legacy.global_static_frame_secs, DEFAULT_STATIC_FRAME_SECS);
+        assert!(legacy.global_muted);
         assert!(legacy.ui_auto_mode);
-        assert!(!legacy.accounts[0].use_custom_perf);
-        assert_eq!(legacy.accounts[0].custom_zoom_pct, DEFAULT_ZOOM_PCT);
+        assert!(!legacy.accounts[0].custom_perf_enabled);
+        assert_eq!(legacy.accounts[0].custom_zoom_pct, None);
     }
 
     #[test]
-    fn perf_step_helpers_stay_in_bounds() {
+    fn perf_profile_presets_and_quality_steps() {
         assert_eq!(step_fps(10, 1), 12);
         assert_eq!(step_fps(10, -1), 8);
         assert_eq!(step_fps(1, -1), 1);
@@ -461,10 +720,25 @@ mod tests {
         assert_eq!(step_zoom(100, 10), 110);
         assert_eq!(step_zoom(50, -10), 50);
         assert_eq!(step_zoom(150, 10), 150);
-        assert_eq!(cycle_render_scale(50), 65);
-        assert_eq!(cycle_render_scale(65), 75);
-        assert_eq!(cycle_render_scale(75), 100);
-        assert_eq!(cycle_render_scale(100), 50);
+        assert_eq!(RenderQuality::P144.step(1), RenderQuality::P240);
+        assert_eq!(RenderQuality::P144.step(-1), RenderQuality::P144);
+        assert_eq!(RenderQuality::Native.cycle_next(), RenderQuality::P144);
+        assert_eq!(cycle_static_frame_secs(0), 2);
+        assert_eq!(cycle_static_frame_secs(5), 10);
+        assert_eq!(cycle_static_frame_secs(30), 0);
+
+        let mut cfg = AppConfig::default();
+        cfg.apply_profile(PerformanceProfile::UltraEco);
+        assert_eq!(cfg.global_render_quality, RenderQuality::P144);
+        assert_eq!(cfg.global_active_fps, 5);
+        assert_eq!(cfg.global_background_fps, 1);
+        assert!(cfg.global_muted);
+
+        cfg.apply_profile(PerformanceProfile::Fluid);
+        assert!(!cfg.eco_mode);
+        assert_eq!(cfg.global_render_quality, RenderQuality::Native);
+        assert_eq!(cfg.global_static_frame_secs, 0);
+        assert!(!cfg.global_muted);
     }
 
     #[test]

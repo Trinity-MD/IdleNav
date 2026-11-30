@@ -9,8 +9,9 @@ mod webview;
 
 use chrono::Local;
 use config::{
-    cycle_render_scale, ensure_app_dirs, log_file_path, normalize_url, parse_extension_manifest,
-    step_fps, step_zoom, AccountConfig, AppConfig, ExtensionConfig, LayoutMode,
+    cycle_static_frame_secs, ensure_app_dirs, log_file_path, normalize_url,
+    parse_extension_manifest, step_fps, step_zoom, AccountConfig, AppConfig, ExtensionConfig,
+    LayoutMode, PerformanceProfile, StaticFrameScope,
 };
 use monitor::{ProcessMonitor, WebViewProcessSnapshot};
 use state::{
@@ -33,7 +34,7 @@ use windows::Win32::Foundation::{
     POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
-use windows::Win32::Graphics::Gdi::{ClientToScreen, InvalidateRect};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, InvalidateRect, ScreenToClient};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
@@ -51,15 +52,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetMessageW, GetWindowLongPtrW,
-    KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, SendMessageW,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow, TrackPopupMenu, TranslateMessage,
-    CREATESTRUCTW, CW_USEDEFAULT, GWLP_USERDATA, ICON_BIG, ICON_SMALL, IDC_ARROW, MF_SEPARATOR,
-    MF_STRING, MINMAXINFO, MSG, SC_MINIMIZE, SW_SHOW, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP,
-    WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_MOUSEMOVE, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONDOWN, WM_SETICON, WM_SIZE,
-    WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_APPWINDOW,
-    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos, GetMessageW,
+    GetWindowLongPtrW, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow, TrackPopupMenu,
+    TranslateMessage, CREATESTRUCTW, CW_USEDEFAULT, GWLP_USERDATA, ICON_BIG, ICON_SMALL, IDC_ARROW,
+    MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, SC_MINIMIZE, SW_SHOW, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
+    WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE,
+    WM_NCDESTROY, WM_PAINT, WM_RBUTTONDOWN, WM_SETICON, WM_SIZE, WM_SYSCOMMAND, WM_SYSKEYDOWN,
+    WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows_core::{w, BOOL, PCWSTR};
 
@@ -204,6 +205,9 @@ struct AppState {
     config: AppConfig,
     accounts: Vec<AccountRuntime>,
     selected_id: Option<String>,
+    focused_webview_id: Option<String>,
+    app_window_active: bool,
+    engine_restart_needed: bool,
     inspector_tab: InspectorTab,
     ui: UiRenderer,
     tray: TrayManager,
@@ -232,8 +236,9 @@ impl AppState {
         let selected_id = accounts.first().map(|a| a.config.id.clone());
         let tray = TrayManager::new(hwnd);
         let monitor = ProcessMonitor::new();
+        let browser_args = config.engine.build_browser_args();
         let mut webview = WebViewManager::new(hwnd, config.extensions.clone());
-        if let Err(err) = webview.init_environment() {
+        if let Err(err) = webview.init_environment(&browser_args) {
             log_info(&format!("Erro ao inicializar WebView2: {err}"));
         } else {
             log_info("Inicialização do ambiente WebView2 solicitada (AreBrowserExtensionsEnabled=true)");
@@ -244,6 +249,9 @@ impl AppState {
             config,
             accounts,
             selected_id,
+            focused_webview_id: None,
+            app_window_active: true,
+            engine_restart_needed: false,
             inspector_tab: InspectorTab::Account,
             ui,
             tray,
@@ -333,6 +341,7 @@ impl AppState {
         let in_tray = self.tray.is_in_tray();
         let focus_mode = self.config.layout_mode == LayoutMode::Focus;
         let eco_mode = self.config.eco_mode;
+        let eco_webgl = self.config.engine.eco_webgl_context;
         let top_id = self
             .current_layout
             .tiles
@@ -342,23 +351,71 @@ impl AppState {
 
         for acc in &mut self.accounts {
             if !acc.status.is_active() {
+                acc.is_webview_focused = false;
                 continue;
             }
-            let is_selected = self.selected_id.as_deref() == Some(acc.config.id.as_str());
             let is_top = top_id.as_deref() == Some(acc.config.id.as_str());
+            let is_live_focused = self.app_window_active
+                && !in_tray
+                && (self.focused_webview_id.as_deref() == Some(acc.config.id.as_str())
+                    || acc.is_detached);
+            let ind = acc.config.custom_perf_enabled;
+
+            let zoom_pct = if ind {
+                acc.config
+                    .custom_zoom_pct
+                    .unwrap_or(self.config.global_zoom_pct)
+            } else {
+                self.config.global_zoom_pct
+            };
+            let render_quality = if ind {
+                acc.config
+                    .custom_render_quality
+                    .unwrap_or(self.config.global_render_quality)
+            } else {
+                self.config.global_render_quality
+            };
+            let muted = if ind {
+                acc.config.custom_muted.unwrap_or(self.config.global_muted)
+            } else {
+                self.config.global_muted
+            };
+            let desired_static = if ind {
+                acc.config
+                    .custom_static_frame_secs
+                    .unwrap_or(self.config.global_static_frame_secs)
+            } else {
+                self.config.global_static_frame_secs
+            };
+
+            let static_secs = if in_tray {
+                if desired_static > 0 {
+                    desired_static
+                } else if eco_mode {
+                    5
+                } else {
+                    0
+                }
+            } else if desired_static == 0 {
+                0
+            } else if self.config.global_static_scope == StaticFrameScope::AllWindows
+                && !(ind && acc.config.custom_static_frame_secs == Some(0))
+            {
+                desired_static
+            } else if is_live_focused {
+                0
+            } else {
+                desired_static
+            };
 
             let fps = if in_tray {
-                if acc.config.use_custom_perf {
-                    acc.config.custom_fps.min(self.config.global_tray_fps)
-                } else {
-                    self.config.global_tray_fps
-                }
+                self.config.global_tray_fps
             } else if focus_mode && !acc.is_detached && !is_top {
                 self.config.global_background_fps
-            } else if acc.config.use_custom_perf {
-                acc.config.custom_fps
+            } else if ind && acc.config.custom_fps.is_some() {
+                acc.config.custom_fps.unwrap_or(self.config.global_active_fps)
             } else if eco_mode {
-                if is_selected || acc.is_detached || is_top {
+                if is_live_focused {
                     self.config.global_active_fps
                 } else {
                     self.config.global_background_fps
@@ -367,24 +424,23 @@ impl AppState {
                 0
             };
 
-            let zoom_pct = if acc.config.use_custom_perf {
-                acc.config.custom_zoom_pct
-            } else {
-                self.config.global_zoom_pct
-            };
-            let render_scale_pct = if acc.config.use_custom_perf {
-                acc.config.custom_render_scale_pct
-            } else {
-                self.config.global_render_scale_pct
-            };
-
             acc.target_fps = fps;
             acc.effective_zoom_pct = zoom_pct;
-            acc.effective_render_scale_pct = render_scale_pct;
+            acc.effective_render_quality = render_quality;
+            acc.effective_static_secs = static_secs;
+            acc.effective_muted = muted;
+            acc.is_webview_focused = is_live_focused;
+
             self.webview.set_account_target_fps(&acc.config.id, fps);
             self.webview.set_account_zoom(&acc.config.id, zoom_pct);
+            self.webview.set_account_render_quality(
+                &acc.config.id,
+                render_quality.target_height(),
+                eco_webgl,
+            );
             self.webview
-                .set_account_render_scale(&acc.config.id, render_scale_pct, eco_mode);
+                .set_account_static_interval(&acc.config.id, static_secs.saturating_mul(1000));
+            self.webview.set_account_muted(&acc.config.id, muted);
         }
     }
 
@@ -607,12 +663,18 @@ impl AppState {
                 }
                 WebViewEvent::AccountFocused { account_id } => {
                     if self.selected_id.as_deref() != Some(account_id.as_str()) {
-                        self.selected_id = Some(account_id);
+                        self.selected_id = Some(account_id.clone());
                         if self.config.layout_mode == LayoutMode::Focus {
                             layout_changed = true;
                         }
                     }
+                    self.focused_webview_id = Some(account_id);
                     self.inspector_tab = InspectorTab::Account;
+                }
+                WebViewEvent::AccountLostFocus { account_id } => {
+                    if self.focused_webview_id.as_deref() == Some(account_id.as_str()) {
+                        self.focused_webview_id = None;
+                    }
                 }
                 WebViewEvent::ProcessSnapshot(snapshot) => {
                     if !self.logged_first_snapshot && !snapshot.account_frame_ids.is_empty() {
@@ -641,6 +703,7 @@ impl AppState {
             UiAction::SelectAccount(id) => {
                 self.selected_id = Some(id);
                 self.inspector_tab = InspectorTab::Account;
+                self.ui.reset_inspector_scroll();
                 if self.config.layout_mode == LayoutMode::Focus {
                     self.recompute_layout();
                 }
@@ -823,6 +886,7 @@ impl AppState {
             }
             UiAction::SwitchInspectorTab(tab) => {
                 self.inspector_tab = tab;
+                self.ui.reset_inspector_scroll();
                 self.invalidate();
             }
             UiAction::AddExtensionFolder => {
@@ -907,13 +971,13 @@ impl AppState {
                     }
                 }
             }
-            UiAction::ToggleAccountCustomPerf(id) => {
+            UiAction::ToggleAccountIndividual(id) => {
                 if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == id) {
-                    acc.config.use_custom_perf = !acc.config.use_custom_perf;
-                    let label = if acc.config.use_custom_perf {
-                        "Perf: Manual (individual)"
+                    acc.config.custom_perf_enabled = !acc.config.custom_perf_enabled;
+                    let label = if acc.config.custom_perf_enabled {
+                        "Config individual: ATIVADA nesta janela"
                     } else {
-                        "Perf: Global"
+                        "Config individual: DESATIVADA (seguindo Global)"
                     };
                     acc.push_history(label);
                 }
@@ -921,29 +985,100 @@ impl AppState {
                 self.sync_account_perf_policies();
                 self.invalidate();
             }
-            UiAction::StepAccountFps(id, delta) => {
+            UiAction::ClearAccountOverrides(id) => {
                 if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == id) {
-                    acc.config.use_custom_perf = true;
-                    acc.config.custom_fps = step_fps(acc.config.custom_fps, delta);
+                    acc.config.custom_perf_enabled = false;
+                    acc.config.custom_fps = None;
+                    acc.config.custom_zoom_pct = None;
+                    acc.config.custom_render_quality = None;
+                    acc.config.custom_static_frame_secs = None;
+                    acc.config.custom_muted = None;
+                    acc.push_history("Overrides individuais limpos (seguindo Global)");
+                }
+                self.save_config();
+                self.sync_account_perf_policies();
+                self.invalidate();
+            }
+            UiAction::StepAccountFps(id, delta) => {
+                let fallback = self.config.global_active_fps;
+                if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == id) {
+                    let base = acc.config.custom_fps.unwrap_or(fallback);
+                    acc.config.custom_perf_enabled = true;
+                    acc.config.custom_fps = Some(step_fps(base, delta));
                 }
                 self.save_config();
                 self.sync_account_perf_policies();
                 self.invalidate();
             }
             UiAction::StepAccountZoom(id, delta) => {
+                let fallback = self.config.global_zoom_pct;
                 if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == id) {
-                    acc.config.use_custom_perf = true;
-                    acc.config.custom_zoom_pct = step_zoom(acc.config.custom_zoom_pct, delta);
+                    let base = acc.config.custom_zoom_pct.unwrap_or(fallback);
+                    acc.config.custom_perf_enabled = true;
+                    acc.config.custom_zoom_pct = Some(step_zoom(base, delta));
                 }
                 self.save_config();
                 self.sync_account_perf_policies();
                 self.invalidate();
             }
-            UiAction::CycleAccountRenderScale(id) => {
+            UiAction::StepAccountRenderQuality(id, delta) => {
+                let fallback = self.config.global_render_quality;
                 if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == id) {
-                    acc.config.use_custom_perf = true;
-                    acc.config.custom_render_scale_pct =
-                        cycle_render_scale(acc.config.custom_render_scale_pct);
+                    let base = acc.config.custom_render_quality.unwrap_or(fallback);
+                    acc.config.custom_perf_enabled = true;
+                    acc.config.custom_render_quality = Some(base.step(delta));
+                }
+                self.save_config();
+                self.sync_account_perf_policies();
+                self.invalidate();
+            }
+            UiAction::CycleAccountStaticFrame(id) => {
+                let fallback = self.config.global_static_frame_secs;
+                if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == id) {
+                    let base = acc.config.custom_static_frame_secs.unwrap_or(fallback);
+                    acc.config.custom_perf_enabled = true;
+                    acc.config.custom_static_frame_secs = Some(cycle_static_frame_secs(base));
+                }
+                self.save_config();
+                self.sync_account_perf_policies();
+                self.invalidate();
+            }
+            UiAction::ToggleAccountMute(id) => {
+                let fallback = self.config.global_muted;
+                if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == id) {
+                    let base = acc.config.custom_muted.unwrap_or(fallback);
+                    acc.config.custom_perf_enabled = true;
+                    acc.config.custom_muted = Some(!base);
+                }
+                self.save_config();
+                self.sync_account_perf_policies();
+                self.invalidate();
+            }
+            UiAction::ApplyPerformanceProfile(profile) => {
+                let prev_engine = (
+                    self.config.engine.low_gpu_cache,
+                    self.config.engine.optimize_v8_memory,
+                    self.config.engine.disable_engine_audio,
+                );
+                self.config.apply_profile(profile);
+                for acc in &mut self.accounts {
+                    acc.config.custom_perf_enabled = false;
+                }
+                let next_engine = (
+                    self.config.engine.low_gpu_cache,
+                    self.config.engine.optimize_v8_memory,
+                    self.config.engine.disable_engine_audio,
+                );
+                if prev_engine != next_engine {
+                    self.engine_restart_needed = true;
+                }
+                self.save_config();
+                self.sync_account_perf_policies();
+                self.invalidate();
+            }
+            UiAction::ForceGlobalToAllAccounts => {
+                for acc in &mut self.accounts {
+                    acc.config.custom_perf_enabled = false;
                 }
                 self.save_config();
                 self.sync_account_perf_policies();
@@ -951,12 +1086,62 @@ impl AppState {
             }
             UiAction::ToggleEcoMode => {
                 self.config.eco_mode = !self.config.eco_mode;
+                self.config.perf_profile = PerformanceProfile::Custom;
+                for acc in &mut self.accounts {
+                    acc.config.custom_perf_enabled = false;
+                }
+                self.save_config();
+                self.sync_account_perf_policies();
+                self.invalidate();
+            }
+            UiAction::ToggleGlobalMute => {
+                self.config.global_muted = !self.config.global_muted;
+                for acc in &mut self.accounts {
+                    acc.config.custom_muted = None;
+                }
+                self.save_config();
+                self.sync_account_perf_policies();
+                self.invalidate();
+            }
+            UiAction::ToggleStaticAfkAll => {
+                if self.config.global_static_scope == StaticFrameScope::AllWindows
+                    && self.config.global_static_frame_secs > 0
+                {
+                    self.config.global_static_scope = StaticFrameScope::BackgroundOnly;
+                } else {
+                    if self.config.global_static_frame_secs == 0 {
+                        self.config.global_static_frame_secs = 5;
+                    }
+                    self.config.global_static_scope = StaticFrameScope::AllWindows;
+                    self.focused_webview_id = None;
+                }
+                self.save_config();
+                self.sync_account_perf_policies();
+                self.invalidate();
+            }
+            UiAction::CycleGlobalStaticFrame => {
+                self.config.global_static_frame_secs =
+                    cycle_static_frame_secs(self.config.global_static_frame_secs);
+                self.config.perf_profile = PerformanceProfile::Custom;
+                self.save_config();
+                self.sync_account_perf_policies();
+                self.invalidate();
+            }
+            UiAction::ToggleGlobalStaticScope => {
+                self.config.global_static_scope = match self.config.global_static_scope {
+                    StaticFrameScope::BackgroundOnly => StaticFrameScope::AllWindows,
+                    StaticFrameScope::AllWindows => StaticFrameScope::BackgroundOnly,
+                };
+                if self.config.global_static_scope == StaticFrameScope::AllWindows {
+                    self.focused_webview_id = None;
+                }
                 self.save_config();
                 self.sync_account_perf_policies();
                 self.invalidate();
             }
             UiAction::StepGlobalActiveFps(delta) => {
                 self.config.global_active_fps = step_fps(self.config.global_active_fps, delta);
+                self.config.perf_profile = PerformanceProfile::Custom;
                 self.save_config();
                 self.sync_account_perf_policies();
                 self.invalidate();
@@ -964,12 +1149,14 @@ impl AppState {
             UiAction::StepGlobalBackgroundFps(delta) => {
                 self.config.global_background_fps =
                     step_fps(self.config.global_background_fps, delta);
+                self.config.perf_profile = PerformanceProfile::Custom;
                 self.save_config();
                 self.sync_account_perf_policies();
                 self.invalidate();
             }
             UiAction::StepGlobalTrayFps(delta) => {
                 self.config.global_tray_fps = step_fps(self.config.global_tray_fps, delta);
+                self.config.perf_profile = PerformanceProfile::Custom;
                 self.save_config();
                 self.sync_account_perf_policies();
                 self.invalidate();
@@ -980,9 +1167,13 @@ impl AppState {
                 self.sync_account_perf_policies();
                 self.invalidate();
             }
-            UiAction::CycleGlobalRenderScale => {
-                self.config.global_render_scale_pct =
-                    cycle_render_scale(self.config.global_render_scale_pct);
+            UiAction::StepGlobalRenderQuality(delta) => {
+                self.config.global_render_quality = if delta == 0 {
+                    self.config.global_render_quality.cycle_next()
+                } else {
+                    self.config.global_render_quality.step(delta)
+                };
+                self.config.perf_profile = PerformanceProfile::Custom;
                 self.save_config();
                 self.sync_account_perf_policies();
                 self.invalidate();
@@ -995,6 +1186,30 @@ impl AppState {
             }
             UiAction::TogglePeriodicGc => {
                 self.config.periodic_gc_enabled = !self.config.periodic_gc_enabled;
+                self.save_config();
+                self.invalidate();
+            }
+            UiAction::ToggleEngineLowGpuCache => {
+                self.config.engine.low_gpu_cache = !self.config.engine.low_gpu_cache;
+                self.engine_restart_needed = true;
+                self.save_config();
+                self.invalidate();
+            }
+            UiAction::ToggleEngineEcoWebGl => {
+                self.config.engine.eco_webgl_context = !self.config.engine.eco_webgl_context;
+                self.save_config();
+                self.sync_account_perf_policies();
+                self.invalidate();
+            }
+            UiAction::ToggleEngineOptimizeV8 => {
+                self.config.engine.optimize_v8_memory = !self.config.engine.optimize_v8_memory;
+                self.engine_restart_needed = true;
+                self.save_config();
+                self.invalidate();
+            }
+            UiAction::ToggleEngineDisableAudio => {
+                self.config.engine.disable_engine_audio = !self.config.engine.disable_engine_audio;
+                self.engine_restart_needed = true;
                 self.save_config();
                 self.invalidate();
             }
@@ -1259,7 +1474,30 @@ unsafe extern "system" fn main_wnd_proc(
                 state.inspector_tab,
                 &state.global_telemetry,
                 &state.global_samples,
+                state.engine_restart_needed,
             );
+            LRESULT(0)
+        }
+        WM_ACTIVATE => {
+            let active = (wparam.0 & 0xFFFF) as u32 != WA_INACTIVE;
+            state.app_window_active = active;
+            if !active {
+                state.focused_webview_id = None;
+            }
+            state.sync_account_perf_policies();
+            state.invalidate();
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) as u16 as i16) as i32;
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let _ = ScreenToClient(hwnd, &mut pt);
+            if state.current_layout.inspector_rect.contains(pt.x, pt.y)
+                && state.ui.scroll_inspector(-delta / 3)
+            {
+                state.invalidate();
+            }
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
@@ -1287,6 +1525,10 @@ unsafe extern "system" fn main_wnd_proc(
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
+            if state.focused_webview_id.take().is_some() {
+                state.sync_account_perf_policies();
+                state.invalidate();
+            }
             let (x, y) = lparam_point(lparam);
             if let Some(action) = state.ui.hit_test(x, y) {
                 state.dispatch_action(action);
