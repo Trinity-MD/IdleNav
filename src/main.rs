@@ -28,7 +28,10 @@ use ui::dialogs::{pick_extension_folder, show_account_dialog, show_error_box};
 use ui::layout::{compute_layout, AppLayout, Rect};
 use ui::UiRenderer;
 use webview::{WebViewEvent, WebViewManager, WM_APP_WEBVIEW_EVENT};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT,
+    POINT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, InvalidateRect};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
@@ -38,7 +41,7 @@ use windows::Win32::System::JobObjects::{
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentProcess;
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess};
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -48,18 +51,20 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, GetWindowLongPtrW, KillTimer,
-    LoadCursorW, PostQuitMessage, RegisterClassExW, SendMessageW, SetTimer, SetWindowLongPtrW,
-    ShowWindow, TrackPopupMenu, TranslateMessage, CREATESTRUCTW, CW_USEDEFAULT, GWLP_USERDATA,
-    ICON_BIG, ICON_SMALL, IDC_ARROW, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, SC_MINIMIZE,
-    SW_SHOW, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
-    WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCCREATE, WM_NCDESTROY,
-    WM_PAINT, WM_RBUTTONDOWN, WM_SETICON, WM_SIZE, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER,
-    WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetMessageW, GetWindowLongPtrW,
+    KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, SendMessageW,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow, TrackPopupMenu, TranslateMessage,
+    CREATESTRUCTW, CW_USEDEFAULT, GWLP_USERDATA, ICON_BIG, ICON_SMALL, IDC_ARROW, MF_SEPARATOR,
+    MF_STRING, MINMAXINFO, MSG, SC_MINIMIZE, SW_SHOW, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP,
+    WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_MOUSEMOVE, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONDOWN, WM_SETICON, WM_SIZE,
+    WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_APPWINDOW,
+    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows_core::{w, BOOL, PCWSTR};
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_APP_ACTIVATE_EXISTING: u32 = WM_APP + 20;
 
 const MAIN_CLASS_NAME: PCWSTR = w!("IdleNavMainWindow");
 const TIMER_TELEMETRY_ID: usize = 1;
@@ -155,6 +160,41 @@ impl Drop for JobGuard {
             unsafe {
                 let _ = CloseHandle(job);
             }
+        }
+    }
+}
+
+/// Ensures only a single IdleNav instance holds the WebView2 `UserDataFolder` lock.
+/// If another instance is already running, activates its window instead of colliding.
+struct SingleInstanceGuard {
+    handle: HANDLE,
+}
+
+impl SingleInstanceGuard {
+    fn acquire() -> Option<Self> {
+        unsafe {
+            let Ok(handle) = CreateMutexW(None, true, w!("Local\\IdleNav_SingleInstance_Mutex"))
+            else {
+                return None;
+            };
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                let _ = CloseHandle(handle);
+                if let Ok(existing) = FindWindowW(MAIN_CLASS_NAME, PCWSTR::null()) {
+                    let _ = PostMessageW(Some(existing), WM_APP_ACTIVATE_EXISTING, WPARAM(0), LPARAM(0));
+                    let _ = SetForegroundWindow(existing);
+                }
+                log_info("Outra instância do IdleNav já está ativa — ativando janela existente.");
+                return None;
+            }
+            Some(Self { handle })
+        }
+    }
+}
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.handle);
         }
     }
 }
@@ -519,6 +559,7 @@ impl AppState {
                     layout_changed = true;
                 }
                 WebViewEvent::AccountFailed { account_id, error } => {
+                    log_info(&format!("AccountFailed ({account_id}): {error}"));
                     if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == account_id) {
                         acc.status = AccountStatus::Error(error.clone());
                         acc.push_history(format!("Falha ao abrir: {error}"));
@@ -1317,6 +1358,12 @@ unsafe extern "system" fn main_wnd_proc(
             state.handle_webview_events();
             LRESULT(0)
         }
+        WM_APP_ACTIVATE_EXISTING => {
+            state.tray.restore_from_tray();
+            state.sync_account_perf_policies();
+            state.invalidate();
+            LRESULT(0)
+        }
         WM_TIMER => {
             if wparam.0 == TIMER_TELEMETRY_ID {
                 state.on_timer();
@@ -1342,6 +1389,9 @@ unsafe extern "system" fn main_wnd_proc(
 }
 
 fn main() {
+    let Some(_single_instance) = SingleInstanceGuard::acquire() else {
+        return;
+    };
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = SetCurrentProcessExplicitAppUserModelID(w!("IdleNav.Desktop.App"));
