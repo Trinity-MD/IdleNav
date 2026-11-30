@@ -11,7 +11,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Controller2, ICoreWebView2Environment, ICoreWebView2Environment10,
     ICoreWebView2Environment13, ICoreWebView2Environment8, ICoreWebView2EnvironmentOptions,
     ICoreWebView2FrameInfo2, ICoreWebView2Profile7, ICoreWebView2_13, ICoreWebView2_20,
-    COREWEBVIEW2_COLOR, COREWEBVIEW2_PROCESS_FAILED_KIND,
+    COREWEBVIEW2_COLOR, COREWEBVIEW2_FRAME_KIND, COREWEBVIEW2_FRAME_KIND_MAIN_FRAME,
+    COREWEBVIEW2_PROCESS_FAILED_KIND,
     COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
@@ -905,20 +906,50 @@ impl WebViewManager {
             return;
         };
 
+        let mut account_frame_ids = HashMap::new();
+        let mut account_sources = HashMap::new();
+        {
+            let map = self.accounts.borrow();
+            for (account_id, entry) in map.iter() {
+                let Some(wv) = entry.webview.as_ref() else {
+                    continue;
+                };
+                if let Ok(wv20) = wv.cast::<ICoreWebView2_20>() {
+                    let mut fid = 0u32;
+                    if unsafe { wv20.FrameId(&mut fid) }.is_ok() && fid != 0 {
+                        account_frame_ids.insert(account_id.clone(), fid);
+                    }
+                }
+                let mut src_pwstr = PWSTR::null();
+                if unsafe { wv.Source(&mut src_pwstr) }.is_ok() {
+                    let src = take_pwstr(src_pwstr);
+                    if !src.is_empty() {
+                        account_sources.insert(account_id.clone(), src);
+                    }
+                }
+            }
+        }
+
         if let Ok(env13) = env.cast::<ICoreWebView2Environment13>() {
             let events = self.events.clone();
             let env_fallback = env.clone();
+            let frame_ids_cb = account_frame_ids.clone();
+            let sources_cb = account_sources.clone();
             let handler = GetProcessExtendedInfosCompletedHandler::create(Box::new(
                 move |res, col_opt| {
                     if res.is_ok() {
                         if let Some(col) = col_opt {
-                            if let Some(snapshot) = build_extended_snapshot(&col) {
+                            if let Some(snapshot) =
+                                build_extended_snapshot(&col, frame_ids_cb.clone(), sources_cb.clone())
+                            {
                                 events.emit(WebViewEvent::ProcessSnapshot(snapshot));
                                 return Ok(());
                             }
                         }
                     }
-                    if let Some(snapshot) = build_basic_snapshot(&env_fallback) {
+                    if let Some(snapshot) =
+                        build_basic_snapshot(&env_fallback, frame_ids_cb, sources_cb)
+                    {
                         events.emit(WebViewEvent::ProcessSnapshot(snapshot));
                     }
                     Ok(())
@@ -929,7 +960,7 @@ impl WebViewManager {
             }
         }
 
-        if let Some(snapshot) = build_basic_snapshot(&env) {
+        if let Some(snapshot) = build_basic_snapshot(&env, account_frame_ids, account_sources) {
             self.events.emit(WebViewEvent::ProcessSnapshot(snapshot));
         }
     }
@@ -1372,6 +1403,8 @@ fn cleanup_account_entry(entry: AccountRuntimeEntry, main_hwnd: HWND) {
 
 fn build_extended_snapshot(
     col: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2ProcessExtendedInfoCollection,
+    account_frame_ids: HashMap<String, u32>,
+    account_sources: HashMap<String, String>,
 ) -> Option<WebViewProcessSnapshot> {
     let mut count = 0u32;
     unsafe { col.Count(&mut count).ok()? };
@@ -1379,6 +1412,7 @@ fn build_extended_snapshot(
     let mut browser_pid = None;
     let mut processes = Vec::with_capacity(count as usize);
     let mut frame_pid_map = HashMap::new();
+    let mut main_frame_renderers: Vec<(u32, String)> = Vec::new();
 
     for i in 0..count {
         let Ok(ext_info) = (unsafe { col.GetValueAtIndex(i) }) else {
@@ -1408,10 +1442,36 @@ fn build_extended_snapshot(
                 if unsafe { iter.HasCurrent(&mut has) }.is_ok() {
                     while has.as_bool() {
                         if let Ok(frame) = unsafe { iter.GetCurrent() } {
+                            let mut src_pwstr = PWSTR::null();
+                            let src = if unsafe { frame.Source(&mut src_pwstr) }.is_ok() {
+                                take_pwstr(src_pwstr)
+                            } else {
+                                String::new()
+                            };
+
                             if let Ok(frame2) = frame.cast::<ICoreWebView2FrameInfo2>() {
                                 let mut fid = 0u32;
-                                if unsafe { frame2.FrameId(&mut fid) }.is_ok() {
+                                let mut fkind = COREWEBVIEW2_FRAME_KIND::default();
+                                let got_fid =
+                                    unsafe { frame2.FrameId(&mut fid) }.is_ok() && fid != 0;
+                                let _ = unsafe { frame2.FrameKind(&mut fkind) };
+
+                                if got_fid
+                                    && (kind == WebViewProcKind::Renderer
+                                        || !frame_pid_map.contains_key(&fid))
+                                {
                                     frame_pid_map.insert(fid, pid);
+                                }
+
+                                if kind == WebViewProcKind::Renderer
+                                    && !src.starts_with("chrome-extension://")
+                                    && (fkind == COREWEBVIEW2_FRAME_KIND_MAIN_FRAME
+                                        || !main_frame_renderers.iter().any(|(p, _)| *p == pid))
+                                {
+                                    if fkind == COREWEBVIEW2_FRAME_KIND_MAIN_FRAME {
+                                        main_frame_renderers.retain(|(p, _)| *p != pid);
+                                    }
+                                    main_frame_renderers.push((pid, src));
                                 }
                             }
                         }
@@ -1430,10 +1490,17 @@ fn build_extended_snapshot(
         browser_pid,
         processes,
         frame_pid_map,
+        account_frame_ids,
+        account_sources,
+        main_frame_renderers,
     })
 }
 
-fn build_basic_snapshot(env: &ICoreWebView2Environment) -> Option<WebViewProcessSnapshot> {
+fn build_basic_snapshot(
+    env: &ICoreWebView2Environment,
+    account_frame_ids: HashMap<String, u32>,
+    account_sources: HashMap<String, String>,
+) -> Option<WebViewProcessSnapshot> {
     let env8 = env.cast::<ICoreWebView2Environment8>().ok()?;
     let col = unsafe { env8.GetProcessInfos().ok()? };
     let mut count = 0u32;
@@ -1466,6 +1533,9 @@ fn build_basic_snapshot(env: &ICoreWebView2Environment) -> Option<WebViewProcess
         browser_pid,
         processes,
         frame_pid_map: HashMap::new(),
+        account_frame_ids,
+        account_sources,
+        main_frame_renderers: Vec::new(),
     })
 }
 

@@ -1296,11 +1296,12 @@ impl UiRenderer {
 
         let right_w = (rect.right() - bx - 14).max(0);
         if right_w > 60 {
+            let total_str = crate::monitor::format_memory_mb(global.total_ram_mb);
             let telemetry_text = format!(
-                "App: {:.0} MB · GPU: {:.0} MB · Total: {:.0} MB · CPU: {:.1}% · v0.1.0",
+                "App: {:.0} MB · GPU: {:.0} MB · Total: {} · CPU: {:.1}% · v0.1.0",
                 global.app_shell_mb,
                 global.gpu_mb,
-                global.total_ram_mb,
+                total_str,
                 global.total_cpu_pct
             );
             self.draw_text(

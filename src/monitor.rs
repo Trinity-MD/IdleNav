@@ -51,6 +51,12 @@ pub struct WebViewProcessSnapshot {
     pub processes: Vec<WebViewProcInfo>,
     /// Maps WebView2 FrameId -> Renderer PID.
     pub frame_pid_map: HashMap<u32, u32>,
+    /// Live FrameId per account_id read from `ICoreWebView2_20::FrameId` on each tick.
+    pub account_frame_ids: HashMap<String, u32>,
+    /// Live URL per account_id read from `ICoreWebView2::Source` on each tick.
+    pub account_sources: HashMap<String, String>,
+    /// Main-frame `(pid, source_url)` pairs discovered via `GetProcessExtendedInfos`.
+    pub main_frame_renderers: Vec<(u32, String)>,
 }
 
 /// RAII wrapper ensuring Win32 `HANDLE` values are always closed.
@@ -177,8 +183,12 @@ impl ProcessMonitor {
         // Prune exited PIDs from the CPU baseline cache.
         self.prev_cpu.retain(|pid, _| seen_pids.contains(pid));
 
-        // Update per-account metrics.
-        for acc in accounts.iter_mut() {
+        // Update per-account metrics in two passes so exact FrameId matches claim PIDs first.
+        let mut claimed_pids: HashSet<u32> = HashSet::new();
+        let mut assigned_pid_by_idx: Vec<Option<u32>> = vec![None; accounts.len()];
+
+        // Pass 1: Tier 1 exact live FrameId -> PID match.
+        for (idx, acc) in accounts.iter_mut().enumerate() {
             if !acc.status.is_active() {
                 acc.ram_ws_mb = 0.0;
                 acc.ram_private_mb = 0.0;
@@ -187,13 +197,50 @@ impl ProcessMonitor {
                 continue;
             }
 
-            let resolved_pid = acc
-                .frame_id
-                .and_then(|fid| snapshot.frame_pid_map.get(&fid).copied())
-                .or(acc.renderer_pid);
-            acc.renderer_pid = resolved_pid;
+            if let Some(live_fid) = snapshot
+                .account_frame_ids
+                .get(&acc.config.id)
+                .copied()
+                .filter(|&fid| fid != 0)
+            {
+                acc.frame_id = Some(live_fid);
+            }
 
-            if let Some(pid) = resolved_pid {
+            if let Some(fid) = acc.frame_id {
+                if let Some(&pid) = snapshot.frame_pid_map.get(&fid) {
+                    if measured.contains_key(&pid) {
+                        claimed_pids.insert(pid);
+                        assigned_pid_by_idx[idx] = Some(pid);
+                    }
+                }
+            }
+        }
+
+        // Pass 2: Tier 2 (URL/Source host match) and Tier 3 (unclaimed Renderer fallback).
+        for (idx, acc) in accounts.iter_mut().enumerate() {
+            if !acc.status.is_active() {
+                continue;
+            }
+            if assigned_pid_by_idx[idx].is_none() {
+                let target_url = snapshot
+                    .account_sources
+                    .get(&acc.config.id)
+                    .map(String::as_str)
+                    .unwrap_or(&acc.config.url);
+                let fallback_pid = find_fallback_renderer_pid(
+                    target_url,
+                    &snapshot.main_frame_renderers,
+                    &measured,
+                    &claimed_pids,
+                );
+                if let Some(pid) = fallback_pid {
+                    claimed_pids.insert(pid);
+                    assigned_pid_by_idx[idx] = Some(pid);
+                }
+            }
+
+            acc.renderer_pid = assigned_pid_by_idx[idx];
+            if let Some(pid) = acc.renderer_pid {
                 if let Some(metrics) = measured.get(&pid) {
                     let _ = metrics.kind;
                     acc.ram_ws_mb = metrics.ws_mb;
@@ -256,6 +303,43 @@ fn merge_proc_kind(map: &mut HashMap<u32, WebViewProcKind>, pid: u32, kind: WebV
             }
         })
         .or_insert(kind);
+}
+
+fn extract_url_host(url: &str) -> &str {
+    let without_scheme = url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(url);
+    without_scheme
+        .split(&['/', '?', '#'][..])
+        .next()
+        .unwrap_or("")
+}
+
+fn find_fallback_renderer_pid(
+    target_url: &str,
+    main_frame_renderers: &[(u32, String)],
+    measured: &HashMap<u32, ProcMetrics>,
+    claimed_pids: &HashSet<u32>,
+) -> Option<u32> {
+    let target_host = extract_url_host(target_url);
+    if !target_host.is_empty() {
+        // Tier 2: unclaimed renderer whose main-frame source URL matches the account host.
+        if let Some((pid, _)) = main_frame_renderers.iter().find(|(pid, src)| {
+            !claimed_pids.contains(pid)
+                && measured.contains_key(pid)
+                && extract_url_host(src).eq_ignore_ascii_case(target_host)
+        }) {
+            return Some(*pid);
+        }
+    }
+
+    // Tier 3: largest-WorkingSet unclaimed WebView2 Renderer process.
+    measured
+        .iter()
+        .filter(|(pid, m)| m.kind == WebViewProcKind::Renderer && !claimed_pids.contains(pid))
+        .max_by(|(_, a), (_, b)| a.ws_mb.total_cmp(&b.ws_mb))
+        .map(|(pid, _)| *pid)
 }
 
 fn open_process_for_query(pid: u32) -> Option<OwnedHandle> {
@@ -491,5 +575,100 @@ mod tests {
         assert_eq!(telemetry.process_count, 1);
         assert!(telemetry.app_shell_mb > 0.0);
         assert!(telemetry.total_ram_mb >= telemetry.app_shell_mb);
+    }
+
+    fn find_test_non_self_pid() -> u32 {
+        let self_pid = unsafe { GetCurrentProcessId() };
+        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.unwrap();
+        let snap = OwnedHandle(snap);
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if unsafe { Process32FirstW(snap.0, &mut entry) }.is_ok() {
+            loop {
+                let pid = entry.th32ProcessID;
+                if pid != 0 && pid != self_pid {
+                    if let Some(h) = open_process_for_query(pid) {
+                        if let Some((ws, _)) = query_process_memory(h.0) {
+                            if ws > 0.0 {
+                                return pid;
+                            }
+                        }
+                    }
+                }
+                if unsafe { Process32NextW(snap.0, &mut entry) }.is_err() {
+                    break;
+                }
+            }
+        }
+        panic!("No measurable non-self PID found for test");
+    }
+
+    #[test]
+    fn update_uses_live_frame_id_override_and_fallback_attribution() {
+        let mut monitor = ProcessMonitor::new();
+        let test_pid = find_test_non_self_pid();
+
+        let mut acc1 = AccountRuntime::from_config(AccountConfig::new(
+            "Dwinked",
+            "https://blockidle.io",
+            "Principal",
+        ));
+        acc1.status = AccountStatus::Online;
+        // Stale initial FrameId from pre-navigation about:blank
+        acc1.frame_id = Some(1);
+
+        let mut acc2 = AccountRuntime::from_config(AccountConfig::new(
+            "Pandora",
+            "https://blockidle.io",
+            "Principal",
+        ));
+        acc2.status = AccountStatus::Online;
+        acc2.frame_id = None;
+
+        let mut snapshot = WebViewProcessSnapshot::default();
+        snapshot.processes.push(WebViewProcInfo {
+            pid: test_pid,
+            kind: WebViewProcKind::Renderer,
+        });
+        snapshot.frame_pid_map.insert(99, test_pid);
+        snapshot
+            .account_frame_ids
+            .insert(acc1.config.id.clone(), 99);
+
+        let mut accounts = [acc1, acc2];
+        let _ = monitor.update(&mut accounts, &snapshot);
+
+        // acc1 updated its stale frame_id 1 -> 99 and claimed test_pid
+        assert_eq!(accounts[0].frame_id, Some(99));
+        assert_eq!(accounts[0].renderer_pid, Some(test_pid));
+        assert!(accounts[0].ram_ws_mb > 0.0);
+        assert_eq!(accounts[0].samples.len(), 1);
+        // acc2 didn't steal acc1's already-claimed PID
+        assert_eq!(accounts[1].renderer_pid, None);
+
+        // Now verify Tier 2/3 fallback when frame_pid_map is empty.
+        let mut acc_fallback = AccountRuntime::from_config(AccountConfig::new(
+            "Jack",
+            "https://blockidle.io",
+            "Principal",
+        ));
+        acc_fallback.status = AccountStatus::Online;
+
+        let mut fallback_snap = WebViewProcessSnapshot::default();
+        fallback_snap.processes.push(WebViewProcInfo {
+            pid: test_pid,
+            kind: WebViewProcKind::Renderer,
+        });
+        fallback_snap
+            .main_frame_renderers
+            .push((test_pid, "https://blockidle.io/".to_string()));
+
+        let mut single = [acc_fallback];
+        let _ = monitor.update(&mut single, &fallback_snap);
+        assert_eq!(single[0].renderer_pid, Some(test_pid));
+        assert!(single[0].ram_ws_mb > 0.0);
+        assert_eq!(single[0].samples.len(), 1);
     }
 }

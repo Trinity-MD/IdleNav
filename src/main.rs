@@ -116,6 +116,7 @@ struct AppState {
     force_exit: bool,
     mouse_tracked: bool,
     startup_accounts_started: bool,
+    logged_first_snapshot: bool,
 }
 
 impl AppState {
@@ -160,6 +161,7 @@ impl AppState {
             force_exit: false,
             mouse_tracked: false,
             startup_accounts_started: false,
+            logged_first_snapshot: false,
         };
         app.recompute_layout();
         app
@@ -429,6 +431,15 @@ impl AppState {
                     layout_changed = true;
                 }
                 WebViewEvent::ProcessSnapshot(snapshot) => {
+                    if !self.logged_first_snapshot && !snapshot.account_frame_ids.is_empty() {
+                        self.logged_first_snapshot = true;
+                        log_info(&format!(
+                            "ProcessSnapshot ativo: {} frame_ids, {} frame_pid_map, {} main_renderers",
+                            snapshot.account_frame_ids.len(),
+                            snapshot.frame_pid_map.len(),
+                            snapshot.main_frame_renderers.len()
+                        ));
+                    }
                     self.latest_snapshot = snapshot;
                 }
             }
