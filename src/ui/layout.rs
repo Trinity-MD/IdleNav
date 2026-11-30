@@ -1,8 +1,9 @@
 use crate::config::LayoutMode;
 
 pub const SIDEBAR_WIDTH: i32 = 228;
-pub const INSPECTOR_WIDTH: i32 = 276;
-pub const STATUS_BAR_HEIGHT: i32 = 30;
+pub const INSPECTOR_WIDTH: i32 = 292;
+pub const TOP_BAR_HEIGHT: i32 = 38;
+pub const STATUS_BAR_HEIGHT: i32 = 26;
 pub const TILE_HEADER_HEIGHT: i32 = 28;
 pub const TILE_GAP: i32 = 4;
 
@@ -51,6 +52,7 @@ pub struct TileLayout {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppLayout {
+    pub top_bar_rect: Rect,
     pub sidebar_rect: Rect,
     pub center_rect: Rect,
     pub inspector_rect: Rect,
@@ -112,16 +114,20 @@ pub fn compute_layout(
     let w = client_w.max(0);
     let h = client_h.max(0);
 
-    let status_h = STATUS_BAR_HEIGHT.min(h);
-    let main_h = (h - status_h).max(0);
-    let status_bar_rect = Rect::new(0, main_h, w, status_h);
+    let top_h = TOP_BAR_HEIGHT.min(h);
+    let top_bar_rect = Rect::new(0, 0, w, top_h);
+
+    let rem_h = (h - top_h).max(0);
+    let status_h = STATUS_BAR_HEIGHT.min(rem_h);
+    let main_h = (rem_h - status_h).max(0);
+    let status_bar_rect = Rect::new(0, top_h + main_h, w, status_h);
 
     let sidebar_w = if sidebar_visible {
         SIDEBAR_WIDTH.min(w)
     } else {
         0
     };
-    let sidebar_rect = Rect::new(0, 0, sidebar_w, main_h);
+    let sidebar_rect = Rect::new(0, top_h, sidebar_w, main_h);
 
     let rem_w = (w - sidebar_w).max(0);
     let inspector_w = if inspector_visible {
@@ -131,12 +137,13 @@ pub fn compute_layout(
     };
     let center_w = (rem_w - inspector_w).max(0);
 
-    let center_rect = Rect::new(sidebar_w, 0, center_w, main_h);
-    let inspector_rect = Rect::new(sidebar_w + center_w, 0, inspector_w, main_h);
+    let center_rect = Rect::new(sidebar_w, top_h, center_w, main_h);
+    let inspector_rect = Rect::new(sidebar_w + center_w, top_h, inspector_w, main_h);
 
     let mut tiles = Vec::with_capacity(visible_account_ids.len());
     if visible_account_ids.is_empty() || center_rect.is_empty() {
         return AppLayout {
+            top_bar_rect,
             sidebar_rect,
             center_rect,
             inspector_rect,
@@ -183,6 +190,7 @@ pub fn compute_layout(
     }
 
     AppLayout {
+        top_bar_rect,
         sidebar_rect,
         center_rect,
         inspector_rect,
@@ -220,12 +228,16 @@ mod tests {
     fn grid_layout_for_1_2_3_4_6_accounts() {
         let cw = 1500;
         let ch = 900;
-        let expected_center_w = cw - SIDEBAR_WIDTH - INSPECTOR_WIDTH; // 996
-        let expected_center_h = ch - STATUS_BAR_HEIGHT; // 870
+        let expected_center_w = cw - SIDEBAR_WIDTH - INSPECTOR_WIDTH;
+        let expected_center_h = ch - TOP_BAR_HEIGHT - STATUS_BAR_HEIGHT;
 
         // 1 account -> 1x1
         let l1 = compute_layout(cw, ch, true, true, LayoutMode::Grid, &ids(1), None);
-        assert_eq!(l1.center_rect, Rect::new(SIDEBAR_WIDTH, 0, expected_center_w, expected_center_h));
+        assert_eq!(l1.top_bar_rect, Rect::new(0, 0, cw, TOP_BAR_HEIGHT));
+        assert_eq!(
+            l1.center_rect,
+            Rect::new(SIDEBAR_WIDTH, TOP_BAR_HEIGHT, expected_center_w, expected_center_h)
+        );
         assert_eq!(l1.tiles.len(), 1);
         assert_eq!(l1.tiles[0].tile_rect, l1.center_rect);
         assert_eq!(l1.tiles[0].header_rect.h, TILE_HEADER_HEIGHT);
@@ -233,7 +245,7 @@ mod tests {
             l1.tiles[0].webview_rect,
             Rect::new(
                 SIDEBAR_WIDTH,
-                TILE_HEADER_HEIGHT,
+                TOP_BAR_HEIGHT + TILE_HEADER_HEIGHT,
                 expected_center_w,
                 expected_center_h - TILE_HEADER_HEIGHT
             )
@@ -266,9 +278,9 @@ mod tests {
         let l6 = compute_layout(cw, ch, true, true, LayoutMode::Grid, &ids(6), None);
         assert_eq!(l6.tiles.len(), 6);
         // Row 0 has tiles 0, 1, 2
-        assert_eq!(l6.tiles[0].tile_rect.y, 0);
-        assert_eq!(l6.tiles[1].tile_rect.y, 0);
-        assert_eq!(l6.tiles[2].tile_rect.y, 0);
+        assert_eq!(l6.tiles[0].tile_rect.y, TOP_BAR_HEIGHT);
+        assert_eq!(l6.tiles[1].tile_rect.y, TOP_BAR_HEIGHT);
+        assert_eq!(l6.tiles[2].tile_rect.y, TOP_BAR_HEIGHT);
         assert_eq!(l6.tiles[1].tile_rect.x - l6.tiles[0].tile_rect.right(), TILE_GAP);
         assert_eq!(l6.tiles[2].tile_rect.x - l6.tiles[1].tile_rect.right(), TILE_GAP);
         assert_eq!(l6.tiles[2].tile_rect.right(), l6.center_rect.right());
@@ -310,8 +322,8 @@ mod tests {
         assert_eq!(layout.tiles.len(), 3);
         for (i, tile) in layout.tiles.iter().enumerate() {
             assert!(tile.is_top);
-            assert_eq!(tile.tile_rect.y, 0);
-            assert_eq!(tile.tile_rect.h, 700 - STATUS_BAR_HEIGHT);
+            assert_eq!(tile.tile_rect.y, TOP_BAR_HEIGHT);
+            assert_eq!(tile.tile_rect.h, 700 - TOP_BAR_HEIGHT - STATUS_BAR_HEIGHT);
             if i > 0 {
                 assert_eq!(tile.tile_rect.x - layout.tiles[i - 1].tile_rect.right(), TILE_GAP);
             }
@@ -324,8 +336,14 @@ mod tests {
         let layout = compute_layout(1000, 600, false, false, LayoutMode::Grid, &ids(1), None);
         assert!(layout.sidebar_rect.is_empty());
         assert!(layout.inspector_rect.is_empty());
-        assert_eq!(layout.center_rect, Rect::new(0, 0, 1000, 600 - STATUS_BAR_HEIGHT));
-        assert_eq!(layout.status_bar_rect, Rect::new(0, 600 - STATUS_BAR_HEIGHT, 1000, STATUS_BAR_HEIGHT));
+        assert_eq!(
+            layout.center_rect,
+            Rect::new(0, TOP_BAR_HEIGHT, 1000, 600 - TOP_BAR_HEIGHT - STATUS_BAR_HEIGHT)
+        );
+        assert_eq!(
+            layout.status_bar_rect,
+            Rect::new(0, 600 - STATUS_BAR_HEIGHT, 1000, STATUS_BAR_HEIGHT)
+        );
     }
 
     #[test]

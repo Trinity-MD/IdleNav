@@ -42,6 +42,61 @@
     window.addEventListener("blur", blockWindowAndDocEvent, true);
     document.addEventListener("blur", blockWindowAndDocEvent, true);
 
+    // WebGL Render Scale & Low-Power / No-MSAA optimization (cuts GPU 3D load significantly)
+    const nativeDprDesc = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
+    const nativeDpr = typeof window.devicePixelRatio === "number" && window.devicePixelRatio > 0
+        ? window.devicePixelRatio
+        : 1;
+    let renderScalePct = typeof window.__idlenavInitialScale === "number" ? window.__idlenavInitialScale : 65;
+    let ecoWebGl = window.__idlenavInitialEco !== false;
+
+    try {
+        Object.defineProperty(window, "devicePixelRatio", {
+            get: () => {
+                if (renderScalePct < 100) {
+                    return Math.max(0.5, Math.min(2.0, renderScalePct / 100));
+                }
+                return nativeDprDesc && typeof nativeDprDesc.get === "function"
+                    ? nativeDprDesc.get.call(window)
+                    : nativeDpr;
+            },
+            configurable: true,
+        });
+    } catch (_) {}
+
+    try {
+        const origGetContext = HTMLCanvasElement.prototype.getContext;
+        HTMLCanvasElement.prototype.getContext = function (type, attrs) {
+            if (
+                ecoWebGl &&
+                (type === "webgl" || type === "webgl2" || type === "experimental-webgl")
+            ) {
+                const merged = Object.assign({}, attrs || {}, {
+                    powerPreference: "low-power",
+                });
+                if (renderScalePct < 100) {
+                    merged.antialias = false;
+                }
+                return origGetContext.call(this, type, merged);
+            }
+            return origGetContext.call(this, type, attrs);
+        };
+    } catch (_) {}
+
+    window.__idlenavSetRenderScale = function (pct, eco) {
+        const parsed = Number(pct);
+        const nextPct = Number.isFinite(parsed) ? Math.max(50, Math.min(100, Math.round(parsed))) : 65;
+        const nextEco = eco !== false;
+        if (nextPct === renderScalePct && nextEco === ecoWebGl) {
+            return;
+        }
+        renderScalePct = nextPct;
+        ecoWebGl = nextEco;
+        try {
+            window.dispatchEvent(new Event("resize"));
+        } catch (_) {}
+    };
+
     // Smart requestAnimationFrame pacing + VSync-loss fallback:
     // - targetFps == 0: native 60 FPS VSync with automatic ~20 FPS fallback if DWM pauses VSync
     // - targetFps > 0: event-driven timer pacing at targetFps (no busy polling, works in tray/focus/grid)
@@ -49,7 +104,7 @@
     const nativeCancelRAF = window.cancelAnimationFrame.bind(window);
     const pendingCallbacks = new Map();
     let nextHandle = 1;
-    let targetFps = typeof window.__idlenavInitialFps === "number" ? window.__idlenavInitialFps : 20;
+    let targetFps = typeof window.__idlenavInitialFps === "number" ? window.__idlenavInitialFps : 10;
     let lastNativeTick = performance.now();
     let lastPacedFlush = 0;
     let pacedTimerId = 0;

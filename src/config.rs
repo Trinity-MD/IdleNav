@@ -7,6 +7,44 @@ pub const DEFAULT_GAME_URL: &str = "https://blockidle.io";
 pub const DEFAULT_GROUP: &str = "Principal";
 pub const DEFAULT_AUTO_OPTIMIZE_THRESHOLD_MB: u32 = 700;
 pub const DEFAULT_PERIODIC_GC_INTERVAL_SECS: u64 = 600;
+pub const DEFAULT_GLOBAL_ACTIVE_FPS: u32 = 10;
+pub const DEFAULT_GLOBAL_BACKGROUND_FPS: u32 = 3;
+pub const DEFAULT_GLOBAL_TRAY_FPS: u32 = 2;
+pub const DEFAULT_ZOOM_PCT: u32 = 100;
+pub const DEFAULT_RENDER_SCALE_PCT: u32 = 65;
+
+pub const FPS_STEPS: &[u32] = &[1, 2, 3, 5, 8, 10, 12, 15, 20, 30, 60];
+pub const RENDER_SCALE_STEPS: &[u32] = &[50, 65, 75, 100];
+
+pub fn step_fps(current: u32, delta: i32) -> u32 {
+    let eff = if current == 0 { 60 } else { current };
+    let idx = FPS_STEPS
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, &v)| v.abs_diff(eff))
+        .map(|(i, _)| i)
+        .unwrap_or(5);
+    let next_idx = if delta > 0 {
+        (idx + 1).min(FPS_STEPS.len() - 1)
+    } else if delta < 0 {
+        idx.saturating_sub(1)
+    } else {
+        idx
+    };
+    FPS_STEPS[next_idx]
+}
+
+pub fn step_zoom(current: u32, delta: i32) -> u32 {
+    (current as i32 + delta).clamp(50, 150) as u32
+}
+
+pub fn cycle_render_scale(current: u32) -> u32 {
+    let pos = RENDER_SCALE_STEPS
+        .iter()
+        .position(|&v| v == current)
+        .unwrap_or(1);
+    RENDER_SCALE_STEPS[(pos + 1) % RENDER_SCALE_STEPS.len()]
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LayoutMode {
@@ -33,6 +71,14 @@ pub struct AccountConfig {
     /// Must remain `false` by default so tabs never reload unexpectedly during idle farming.
     pub auto_optimize_enabled: bool,
     pub auto_optimize_threshold_mb: u32,
+    #[serde(default)]
+    pub use_custom_perf: bool,
+    #[serde(default = "default_active_fps")]
+    pub custom_fps: u32,
+    #[serde(default = "default_zoom_pct")]
+    pub custom_zoom_pct: u32,
+    #[serde(default = "default_render_scale_pct")]
+    pub custom_render_scale_pct: u32,
 }
 
 impl Default for AccountConfig {
@@ -48,6 +94,10 @@ impl Default for AccountConfig {
             auto_start: true,
             auto_optimize_enabled: false,
             auto_optimize_threshold_mb: DEFAULT_AUTO_OPTIMIZE_THRESHOLD_MB,
+            use_custom_perf: false,
+            custom_fps: DEFAULT_GLOBAL_ACTIVE_FPS,
+            custom_zoom_pct: DEFAULT_ZOOM_PCT,
+            custom_render_scale_pct: DEFAULT_RENDER_SCALE_PCT,
         }
     }
 }
@@ -80,6 +130,10 @@ impl AccountConfig {
             auto_start: true,
             auto_optimize_enabled: false,
             auto_optimize_threshold_mb: DEFAULT_AUTO_OPTIMIZE_THRESHOLD_MB,
+            use_custom_perf: false,
+            custom_fps: DEFAULT_GLOBAL_ACTIVE_FPS,
+            custom_zoom_pct: DEFAULT_ZOOM_PCT,
+            custom_render_scale_pct: DEFAULT_RENDER_SCALE_PCT,
         }
     }
 }
@@ -110,6 +164,26 @@ fn default_true() -> bool {
     true
 }
 
+fn default_active_fps() -> u32 {
+    DEFAULT_GLOBAL_ACTIVE_FPS
+}
+
+fn default_background_fps() -> u32 {
+    DEFAULT_GLOBAL_BACKGROUND_FPS
+}
+
+fn default_tray_fps() -> u32 {
+    DEFAULT_GLOBAL_TRAY_FPS
+}
+
+fn default_zoom_pct() -> u32 {
+    DEFAULT_ZOOM_PCT
+}
+
+fn default_render_scale_pct() -> u32 {
+    DEFAULT_RENDER_SCALE_PCT
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -124,6 +198,18 @@ pub struct AppConfig {
     pub periodic_gc_interval_secs: u64,
     #[serde(default = "default_true")]
     pub eco_mode: bool,
+    #[serde(default = "default_active_fps")]
+    pub global_active_fps: u32,
+    #[serde(default = "default_background_fps")]
+    pub global_background_fps: u32,
+    #[serde(default = "default_tray_fps")]
+    pub global_tray_fps: u32,
+    #[serde(default = "default_zoom_pct")]
+    pub global_zoom_pct: u32,
+    #[serde(default = "default_render_scale_pct")]
+    pub global_render_scale_pct: u32,
+    #[serde(default = "default_true")]
+    pub ui_auto_mode: bool,
 }
 
 impl Default for AppConfig {
@@ -139,6 +225,12 @@ impl Default for AppConfig {
             periodic_gc_enabled: true,
             periodic_gc_interval_secs: DEFAULT_PERIODIC_GC_INTERVAL_SECS,
             eco_mode: true,
+            global_active_fps: DEFAULT_GLOBAL_ACTIVE_FPS,
+            global_background_fps: DEFAULT_GLOBAL_BACKGROUND_FPS,
+            global_tray_fps: DEFAULT_GLOBAL_TRAY_FPS,
+            global_zoom_pct: DEFAULT_ZOOM_PCT,
+            global_render_scale_pct: DEFAULT_RENDER_SCALE_PCT,
+            ui_auto_mode: true,
         }
     }
 }
@@ -189,10 +281,18 @@ impl AppConfig {
                         if acc.auto_optimize_threshold_mb < 128 {
                             acc.auto_optimize_threshold_mb = DEFAULT_AUTO_OPTIMIZE_THRESHOLD_MB;
                         }
+                        acc.custom_fps = acc.custom_fps.clamp(1, 60);
+                        acc.custom_zoom_pct = acc.custom_zoom_pct.clamp(50, 150);
+                        acc.custom_render_scale_pct = acc.custom_render_scale_pct.clamp(50, 100);
                     }
                     if cfg.periodic_gc_interval_secs < 30 {
                         cfg.periodic_gc_interval_secs = DEFAULT_PERIODIC_GC_INTERVAL_SECS;
                     }
+                    cfg.global_active_fps = cfg.global_active_fps.clamp(1, 60);
+                    cfg.global_background_fps = cfg.global_background_fps.clamp(1, 60);
+                    cfg.global_tray_fps = cfg.global_tray_fps.clamp(1, 60);
+                    cfg.global_zoom_pct = cfg.global_zoom_pct.clamp(50, 150);
+                    cfg.global_render_scale_pct = cfg.global_render_scale_pct.clamp(50, 100);
                     cfg
                 }
                 Err(_) => Self::default(),
@@ -339,9 +439,32 @@ mod tests {
         assert!(!decoded.accounts[0].auto_optimize_enabled);
         assert!(decoded.eco_mode);
 
-        // Existing config JSON without `eco_mode` field defaults `eco_mode` to true.
-        let legacy: AppConfig = serde_json::from_str(r#"{"accounts":[]}"#).unwrap();
+        // Existing config JSON without new fields defaults gracefully.
+        let legacy: AppConfig = serde_json::from_str(r#"{"accounts":[{"name":"Old"}]}"#).unwrap();
         assert!(legacy.eco_mode);
+        assert_eq!(legacy.global_active_fps, DEFAULT_GLOBAL_ACTIVE_FPS);
+        assert_eq!(legacy.global_background_fps, DEFAULT_GLOBAL_BACKGROUND_FPS);
+        assert_eq!(legacy.global_tray_fps, DEFAULT_GLOBAL_TRAY_FPS);
+        assert_eq!(legacy.global_zoom_pct, DEFAULT_ZOOM_PCT);
+        assert_eq!(legacy.global_render_scale_pct, DEFAULT_RENDER_SCALE_PCT);
+        assert!(legacy.ui_auto_mode);
+        assert!(!legacy.accounts[0].use_custom_perf);
+        assert_eq!(legacy.accounts[0].custom_zoom_pct, DEFAULT_ZOOM_PCT);
+    }
+
+    #[test]
+    fn perf_step_helpers_stay_in_bounds() {
+        assert_eq!(step_fps(10, 1), 12);
+        assert_eq!(step_fps(10, -1), 8);
+        assert_eq!(step_fps(1, -1), 1);
+        assert_eq!(step_fps(60, 1), 60);
+        assert_eq!(step_zoom(100, 10), 110);
+        assert_eq!(step_zoom(50, -10), 50);
+        assert_eq!(step_zoom(150, 10), 150);
+        assert_eq!(cycle_render_scale(50), 65);
+        assert_eq!(cycle_render_scale(65), 75);
+        assert_eq!(cycle_render_scale(75), 100);
+        assert_eq!(cycle_render_scale(100), 50);
     }
 
     #[test]

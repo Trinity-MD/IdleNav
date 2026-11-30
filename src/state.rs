@@ -64,6 +64,8 @@ pub struct AccountRuntime {
     pub history: VecDeque<HistoryEntry>,
     pub is_detached: bool,
     pub target_fps: u32,
+    pub effective_zoom_pct: u32,
+    pub effective_render_scale_pct: u32,
     pub loaded_extensions: Vec<LoadedExtensionInfo>,
 }
 
@@ -81,7 +83,9 @@ impl AccountRuntime {
             samples: VecDeque::with_capacity(MAX_TELEMETRY_SAMPLES),
             history: VecDeque::with_capacity(MAX_HISTORY_ENTRIES),
             is_detached: false,
-            target_fps: 20,
+            target_fps: 10,
+            effective_zoom_pct: 100,
+            effective_render_scale_pct: 65,
             loaded_extensions: Vec::new(),
         }
     }
@@ -152,13 +156,14 @@ pub struct GlobalTelemetry {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InspectorTab {
-    Overview,
+    Account,
+    Global,
     Extensions,
 }
 
 impl Default for InspectorTab {
     fn default() -> Self {
-        Self::Overview
+        Self::Account
     }
 }
 
@@ -174,6 +179,10 @@ pub enum UiAction {
     OptimizeAccount(String),
     LightGcAccount(String),
     ToggleAutoOptimize(String),
+    ToggleAccountCustomPerf(String),
+    StepAccountFps(String, i32),
+    StepAccountZoom(String, i32),
+    CycleAccountRenderScale(String),
     DetachOrReattachAccount(String),
     FocusAccount(String),
     SetLayoutMode(LayoutMode),
@@ -188,5 +197,14 @@ pub enum UiAction {
         title: String,
     },
     ToggleEcoMode,
+    StepGlobalActiveFps(i32),
+    StepGlobalBackgroundFps(i32),
+    StepGlobalTrayFps(i32),
+    StepGlobalZoom(i32),
+    CycleGlobalRenderScale,
+    ToggleUiAutoMode,
+    TogglePeriodicGc,
+    GlobalGcAll,
+    GlobalReloadAll,
     MinimizeToTray,
 }

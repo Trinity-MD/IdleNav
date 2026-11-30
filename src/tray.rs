@@ -265,6 +265,12 @@ fn encode_tray_tip(text: &str) -> [u16; 128] {
 }
 
 /// Programmatically builds a 32x32 dark-indigo/emerald icon via `CreateIconIndirect`,
+/// returning `None` if GDI icon creation fails.
+pub fn create_app_icon(size: i32) -> Option<HICON> {
+    build_custom_icon(size)
+}
+
+/// Programmatically builds a 32x32 dark-indigo/emerald icon via `CreateIconIndirect`,
 /// falling back to `IDI_APPLICATION` if GDI icon creation fails.
 fn create_tray_icon() -> (HICON, bool) {
     if let Some(icon) = build_custom_icon(32) {

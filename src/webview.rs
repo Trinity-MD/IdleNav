@@ -27,9 +27,9 @@ use webview2_com::{
     BrowserExtensionRemoveCompletedHandler, CallDevToolsProtocolMethodCompletedHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, ExecuteScriptCompletedHandler,
-    GetProcessExtendedInfosCompletedHandler, NavigationCompletedEventHandler,
-    ProcessFailedEventHandler, ProfileAddBrowserExtensionCompletedHandler,
-    ProfileGetBrowserExtensionsCompletedHandler,
+    FocusChangedEventHandler, GetProcessExtendedInfosCompletedHandler,
+    NavigationCompletedEventHandler, ProcessFailedEventHandler,
+    ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
 };
 use windows::Win32::Foundation::{COLORREF, E_FAIL, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::CreateSolidBrush;
@@ -109,6 +109,9 @@ pub enum WebViewEvent {
         account_id: String,
         message: String,
     },
+    AccountFocused {
+        account_id: String,
+    },
     ProcessSnapshot(WebViewProcessSnapshot),
 }
 
@@ -153,7 +156,11 @@ struct AccountRuntimeEntry {
     webview: Option<ICoreWebView2>,
     process_failed_token: Option<i64>,
     nav_completed_token: Option<i64>,
+    got_focus_token: Option<i64>,
     target_fps: Rc<Cell<u32>>,
+    zoom_pct: Rc<Cell<u32>>,
+    render_scale_pct: Rc<Cell<u32>>,
+    eco_webgl: Rc<Cell<bool>>,
     popout_hwnd: Rc<Cell<isize>>,
     detached: Arc<AtomicBool>,
 }
@@ -286,7 +293,10 @@ impl WebViewManager {
         self.next_generation = self.next_generation.wrapping_add(1).max(1);
 
         let controller_cell = Rc::new(RefCell::new(None));
-        let target_fps_cell = Rc::new(Cell::new(20));
+        let target_fps_cell = Rc::new(Cell::new(10));
+        let zoom_pct_cell = Rc::new(Cell::new(100));
+        let scale_pct_cell = Rc::new(Cell::new(65));
+        let eco_webgl_cell = Rc::new(Cell::new(true));
         {
             let mut map = self.accounts.borrow_mut();
             map.insert(
@@ -298,7 +308,11 @@ impl WebViewManager {
                     webview: None,
                     process_failed_token: None,
                     nav_completed_token: None,
+                    got_focus_token: None,
                     target_fps: Rc::clone(&target_fps_cell),
+                    zoom_pct: Rc::clone(&zoom_pct_cell),
+                    render_scale_pct: Rc::clone(&scale_pct_cell),
+                    eco_webgl: Rc::clone(&eco_webgl_cell),
                     popout_hwnd: Rc::new(Cell::new(0)),
                     detached: Arc::new(AtomicBool::new(false)),
                 },
@@ -445,6 +459,56 @@ impl WebViewManager {
 
         if let Some(wv) = wv_opt {
             apply_target_fps_script(&wv, fps);
+        }
+    }
+
+    /// Updates the WebView2 controller zoom factor (`50..=150` %).
+    pub fn set_account_zoom(&self, account_id: &str, zoom_pct: u32) {
+        let clamped = zoom_pct.clamp(50, 150);
+        let (zoom_cell, ctrl_cell) = {
+            let map = self.accounts.borrow();
+            let Some(entry) = map.get(account_id) else {
+                return;
+            };
+            (Rc::clone(&entry.zoom_pct), Rc::clone(&entry.controller))
+        };
+
+        if zoom_cell.get() == clamped {
+            return;
+        }
+        zoom_cell.set(clamped);
+
+        let ctrl_opt = ctrl_cell.borrow().clone();
+        if let Some(ctrl) = ctrl_opt {
+            unsafe {
+                let _ = ctrl.SetZoomFactor(clamped as f64 / 100.0);
+            }
+        }
+    }
+
+    /// Updates the in-page WebGL backing render scale (`50..=100` %) and low-power / no-MSAA flag.
+    pub fn set_account_render_scale(&self, account_id: &str, scale_pct: u32, eco_webgl: bool) {
+        let clamped = scale_pct.clamp(50, 100);
+        let (scale_cell, eco_cell, wv_opt) = {
+            let map = self.accounts.borrow();
+            let Some(entry) = map.get(account_id) else {
+                return;
+            };
+            (
+                Rc::clone(&entry.render_scale_pct),
+                Rc::clone(&entry.eco_webgl),
+                entry.webview.clone(),
+            )
+        };
+
+        if scale_cell.get() == clamped && eco_cell.get() == eco_webgl {
+            return;
+        }
+        scale_cell.set(clamped);
+        eco_cell.set(eco_webgl);
+
+        if let Some(wv) = wv_opt {
+            apply_render_scale_script(&wv, clamped, eco_webgl);
         }
     }
 
@@ -1159,17 +1223,42 @@ fn on_account_controller_created(
     let nav_done_id = account_id.to_string();
     let nav_done_accounts = Rc::clone(accounts);
     let nav_done_handler = NavigationCompletedEventHandler::create(Box::new(move |wv_opt, _args| {
-        let fps = nav_done_accounts
+        let policy = nav_done_accounts
             .borrow()
             .get(&nav_done_id)
             .filter(|e| e.generation == generation)
-            .map(|e| e.target_fps.get());
-        if let (Some(fps), Some(wv)) = (fps, wv_opt) {
+            .map(|e| {
+                (
+                    e.target_fps.get(),
+                    e.render_scale_pct.get(),
+                    e.eco_webgl.get(),
+                )
+            });
+        if let (Some((fps, scale_pct, eco_webgl)), Some(wv)) = (policy, wv_opt) {
             apply_target_fps_script(&wv, fps);
+            apply_render_scale_script(&wv, scale_pct, eco_webgl);
         }
         Ok(())
     }));
     let nav_ok = unsafe { webview.add_NavigationCompleted(&nav_done_handler, &mut nav_token) }.is_ok();
+
+    let mut focus_token = 0i64;
+    let focus_acc_id = account_id.to_string();
+    let focus_accounts = Rc::clone(accounts);
+    let focus_events = events.clone();
+    let focus_handler = FocusChangedEventHandler::create(Box::new(move |_ctrl_opt, _args| {
+        let is_current = focus_accounts
+            .borrow()
+            .get(&focus_acc_id)
+            .is_some_and(|e| e.generation == generation);
+        if is_current {
+            focus_events.emit(WebViewEvent::AccountFocused {
+                account_id: focus_acc_id.clone(),
+            });
+        }
+        Ok(())
+    }));
+    let focus_ok = unsafe { ctrl.add_GotFocus(&focus_handler, &mut focus_token) }.is_ok();
 
     let frame_id = webview.cast::<ICoreWebView2_20>().ok().and_then(|wv20| {
         let mut fid = 0u32;
@@ -1187,7 +1276,7 @@ fn on_account_controller_created(
     };
 
     // Store controller and webview before dropping the borrow and calling COM async methods.
-    let initial_fps = {
+    let (initial_fps, initial_zoom, initial_scale, initial_eco) = {
         let mut map = accounts.borrow_mut();
         let Some(entry) = map.get_mut(account_id) else {
             unsafe {
@@ -1201,15 +1290,28 @@ fn on_account_controller_created(
             }
             return;
         }
+        let zoom_pct = entry.zoom_pct.get().clamp(50, 150);
+        unsafe {
+            let _ = ctrl.SetZoomFactor(zoom_pct as f64 / 100.0);
+        }
         *entry.controller.borrow_mut() = Some(ctrl);
         entry.webview = Some(webview.clone());
         entry.process_failed_token = if pf_ok { Some(pf_token) } else { None };
         entry.nav_completed_token = if nav_ok { Some(nav_token) } else { None };
-        entry.target_fps.get()
+        entry.got_focus_token = if focus_ok { Some(focus_token) } else { None };
+        (
+            entry.target_fps.get(),
+            zoom_pct,
+            entry.render_scale_pct.get(),
+            entry.eco_webgl.get(),
+        )
     };
+    let _ = initial_zoom;
 
-    // Inject keep_alive.js BEFORE Navigate so visibility/rAF hooks are guaranteed active on document creation.
-    let bootstrap_script = format!("window.__idlenavInitialFps = {initial_fps};\n{KEEP_ALIVE_SCRIPT}");
+    // Inject keep_alive.js BEFORE Navigate so visibility/rAF/WebGL hooks are guaranteed active on document creation.
+    let bootstrap_script = format!(
+        "window.__idlenavInitialFps = {initial_fps};\nwindow.__idlenavInitialScale = {initial_scale};\nwindow.__idlenavInitialEco = {initial_eco};\n{KEEP_ALIVE_SCRIPT}"
+    );
     let js_w = to_wide(&bootstrap_script);
     let nav_wv = webview.clone();
     let nav_url = url.to_string();
@@ -1414,6 +1516,17 @@ fn apply_target_fps_script(webview: &ICoreWebView2, fps: u32) {
     }
 }
 
+fn apply_render_scale_script(webview: &ICoreWebView2, scale_pct: u32, eco_webgl: bool) {
+    let script = format!(
+        "window.__idlenavSetRenderScale && window.__idlenavSetRenderScale({scale_pct}, {eco_webgl});"
+    );
+    let script_w = to_wide(&script);
+    let handler = ExecuteScriptCompletedHandler::create(Box::new(|_res, _json| Ok(())));
+    unsafe {
+        let _ = webview.ExecuteScript(PCWSTR(script_w.as_ptr()), &handler);
+    }
+}
+
 fn cleanup_account_entry(entry: AccountRuntimeEntry, main_hwnd: HWND) {
     entry.detached.store(false, Ordering::Release);
 
@@ -1430,6 +1543,11 @@ fn cleanup_account_entry(entry: AccountRuntimeEntry, main_hwnd: HWND) {
 
     let ctrl_opt = entry.controller.borrow_mut().take();
     if let Some(ctrl) = ctrl_opt {
+        if let Some(token) = entry.got_focus_token {
+            unsafe {
+                let _ = ctrl.remove_GotFocus(token);
+            }
+        }
         unsafe {
             let _ = ctrl.Close();
         }

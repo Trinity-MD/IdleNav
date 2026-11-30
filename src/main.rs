@@ -9,8 +9,8 @@ mod webview;
 
 use chrono::Local;
 use config::{
-    ensure_app_dirs, log_file_path, normalize_url, parse_extension_manifest, AccountConfig,
-    AppConfig, ExtensionConfig, LayoutMode,
+    cycle_render_scale, ensure_app_dirs, log_file_path, normalize_url, parse_extension_manifest,
+    step_fps, step_zoom, AccountConfig, AppConfig, ExtensionConfig, LayoutMode,
 };
 use monitor::{ProcessMonitor, WebViewProcessSnapshot};
 use state::{
@@ -23,32 +23,39 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::mem::size_of;
 use std::time::{Duration, Instant};
-use tray::{TrayCommand, TrayManager, WM_TRAY_ICON};
+use tray::{create_app_icon, TrayCommand, TrayManager, WM_TRAY_ICON};
 use ui::dialogs::{pick_extension_folder, show_account_dialog, show_error_box};
 use ui::layout::{compute_layout, AppLayout, Rect};
 use ui::UiRenderer;
 use webview::{WebViewEvent, WebViewManager, WM_APP_WEBVIEW_EVENT};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, InvalidateRect};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_MENU,
 };
+use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetClientRect, GetMessageW, GetWindowLongPtrW, KillTimer, LoadCursorW,
-    PostQuitMessage, RegisterClassExW, SetTimer, SetWindowLongPtrW, ShowWindow, TrackPopupMenu,
-    TranslateMessage, CREATESTRUCTW, CW_USEDEFAULT, GWLP_USERDATA, IDC_ARROW, MF_SEPARATOR,
-    MF_STRING, MINMAXINFO, MSG, SC_MINIMIZE, SW_SHOW, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONDOWN, WM_SIZE,
-    WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
-    WS_VISIBLE,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
+    DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, GetWindowLongPtrW, KillTimer,
+    LoadCursorW, PostQuitMessage, RegisterClassExW, SendMessageW, SetTimer, SetWindowLongPtrW,
+    ShowWindow, TrackPopupMenu, TranslateMessage, CREATESTRUCTW, CW_USEDEFAULT, GWLP_USERDATA,
+    ICON_BIG, ICON_SMALL, IDC_ARROW, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, SC_MINIMIZE,
+    SW_SHOW, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
+    WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCCREATE, WM_NCDESTROY,
+    WM_PAINT, WM_RBUTTONDOWN, WM_SETICON, WM_SIZE, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER,
+    WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows_core::{w, BOOL, PCWSTR};
 
@@ -101,6 +108,57 @@ impl Drop for ComGuard {
     }
 }
 
+/// Groups the main IdleNav process and all child WebView2 processes inside one Windows Job Object
+/// so Task Manager can associate them cleanly and no orphaned WebView2 processes survive exit.
+struct JobGuard {
+    handle: Option<HANDLE>,
+}
+
+impl JobGuard {
+    fn new() -> Self {
+        unsafe {
+            let Ok(job) = CreateJobObjectW(None, PCWSTR::null()) else {
+                log_info("CreateJobObjectW falhou; agrupamento via Job Object indisponível");
+                return Self { handle: None };
+            };
+
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if let Err(err) = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            ) {
+                log_info(&format!("SetInformationJobObject falhou: {err}"));
+            }
+
+            match AssignProcessToJobObject(job, GetCurrentProcess()) {
+                Ok(()) => log_info("Job Object unificado ativo (KILL_ON_JOB_CLOSE)"),
+                Err(err) => {
+                    log_info(&format!(
+                        "AssignProcessToJobObject não pôde assumir job pai: {err}"
+                    ));
+                    let _ = CloseHandle(job);
+                    return Self { handle: None };
+                }
+            }
+
+            Self { handle: Some(job) }
+        }
+    }
+}
+
+impl Drop for JobGuard {
+    fn drop(&mut self) {
+        if let Some(job) = self.handle.take() {
+            unsafe {
+                let _ = CloseHandle(job);
+            }
+        }
+    }
+}
+
 struct AppState {
     hwnd: HWND,
     config: AppConfig,
@@ -146,7 +204,7 @@ impl AppState {
             config,
             accounts,
             selected_id,
-            inspector_tab: InspectorTab::Overview,
+            inspector_tab: InspectorTab::Account,
             ui,
             tray,
             monitor,
@@ -155,6 +213,7 @@ impl AppState {
             global_telemetry: GlobalTelemetry::default(),
             global_samples: VecDeque::with_capacity(MAX_TELEMETRY_SAMPLES),
             current_layout: AppLayout {
+                top_bar_rect: Rect::default(),
                 sidebar_rect: Rect::default(),
                 center_rect: Rect::default(),
                 inspector_rect: Rect::default(),
@@ -202,11 +261,20 @@ impl AppState {
         let ch = (rc.bottom - rc.top).max(1);
         let visible_ids = self.visible_attached_account_ids();
 
+        let (eff_sidebar, eff_inspector) = if self.config.ui_auto_mode {
+            (
+                self.config.sidebar_visible && cw >= 880,
+                self.config.inspector_visible && cw >= 1020,
+            )
+        } else {
+            (self.config.sidebar_visible, self.config.inspector_visible)
+        };
+
         self.current_layout = compute_layout(
             cw,
             ch,
-            self.config.sidebar_visible,
-            self.config.inspector_visible,
+            eff_sidebar,
+            eff_inspector,
             self.config.layout_mode,
             &visible_ids,
             self.selected_id.as_deref(),
@@ -221,7 +289,7 @@ impl AppState {
         self.webview.apply_layout(&webview_tiles);
     }
 
-    fn sync_account_fps_policies(&mut self) {
+    fn sync_account_perf_policies(&mut self) {
         let in_tray = self.tray.is_in_tray();
         let focus_mode = self.config.layout_mode == LayoutMode::Focus;
         let eco_mode = self.config.eco_mode;
@@ -240,21 +308,43 @@ impl AppState {
             let is_top = top_id.as_deref() == Some(acc.config.id.as_str());
 
             let fps = if in_tray {
-                3
-            } else if focus_mode && !acc.is_detached && !is_top {
-                3
-            } else if eco_mode {
-                if is_selected || acc.is_detached {
-                    20
+                if acc.config.use_custom_perf {
+                    acc.config.custom_fps.min(self.config.global_tray_fps)
                 } else {
-                    6
+                    self.config.global_tray_fps
+                }
+            } else if focus_mode && !acc.is_detached && !is_top {
+                self.config.global_background_fps
+            } else if acc.config.use_custom_perf {
+                acc.config.custom_fps
+            } else if eco_mode {
+                if is_selected || acc.is_detached || is_top {
+                    self.config.global_active_fps
+                } else {
+                    self.config.global_background_fps
                 }
             } else {
                 0
             };
 
+            let zoom_pct = if acc.config.use_custom_perf {
+                acc.config.custom_zoom_pct
+            } else {
+                self.config.global_zoom_pct
+            };
+            let render_scale_pct = if acc.config.use_custom_perf {
+                acc.config.custom_render_scale_pct
+            } else {
+                self.config.global_render_scale_pct
+            };
+
             acc.target_fps = fps;
+            acc.effective_zoom_pct = zoom_pct;
+            acc.effective_render_scale_pct = render_scale_pct;
             self.webview.set_account_target_fps(&acc.config.id, fps);
+            self.webview.set_account_zoom(&acc.config.id, zoom_pct);
+            self.webview
+                .set_account_render_scale(&acc.config.id, render_scale_pct, eco_mode);
         }
     }
 
@@ -311,6 +401,7 @@ impl AppState {
             }
         }
         self.recompute_layout();
+        self.sync_account_perf_policies();
         self.invalidate();
     }
 
@@ -363,6 +454,7 @@ impl AppState {
             }
         }
         self.recompute_layout();
+        self.sync_account_perf_policies();
         self.invalidate();
     }
 
@@ -472,6 +564,15 @@ impl AppState {
                     }
                     layout_changed = true;
                 }
+                WebViewEvent::AccountFocused { account_id } => {
+                    if self.selected_id.as_deref() != Some(account_id.as_str()) {
+                        self.selected_id = Some(account_id);
+                        if self.config.layout_mode == LayoutMode::Focus {
+                            layout_changed = true;
+                        }
+                    }
+                    self.inspector_tab = InspectorTab::Account;
+                }
                 WebViewEvent::ProcessSnapshot(snapshot) => {
                     if !self.logged_first_snapshot && !snapshot.account_frame_ids.is_empty() {
                         self.logged_first_snapshot = true;
@@ -490,7 +591,7 @@ impl AppState {
         if layout_changed {
             self.recompute_layout();
         }
-        self.sync_account_fps_policies();
+        self.sync_account_perf_policies();
         self.invalidate();
     }
 
@@ -498,10 +599,11 @@ impl AppState {
         match action {
             UiAction::SelectAccount(id) => {
                 self.selected_id = Some(id);
+                self.inspector_tab = InspectorTab::Account;
                 if self.config.layout_mode == LayoutMode::Focus {
                     self.recompute_layout();
                 }
-                self.sync_account_fps_policies();
+                self.sync_account_perf_policies();
                 self.invalidate();
             }
             UiAction::AddAccountDialog => {
@@ -643,11 +745,12 @@ impl AppState {
                     acc.is_detached = self.webview.is_detached(&id);
                 }
                 self.recompute_layout();
-                self.sync_account_fps_policies();
+                self.sync_account_perf_policies();
                 self.invalidate();
             }
             UiAction::FocusAccount(id) => {
                 self.selected_id = Some(id);
+                self.inspector_tab = InspectorTab::Account;
                 self.config.layout_mode = if self.config.layout_mode == LayoutMode::Focus {
                     LayoutMode::Grid
                 } else {
@@ -655,14 +758,14 @@ impl AppState {
                 };
                 self.save_config();
                 self.recompute_layout();
-                self.sync_account_fps_policies();
+                self.sync_account_perf_policies();
                 self.invalidate();
             }
             UiAction::SetLayoutMode(mode) => {
                 self.config.layout_mode = mode;
                 self.save_config();
                 self.recompute_layout();
-                self.sync_account_fps_policies();
+                self.sync_account_perf_policies();
                 self.invalidate();
             }
             UiAction::ToggleSidebar => {
@@ -763,15 +866,126 @@ impl AppState {
                     }
                 }
             }
+            UiAction::ToggleAccountCustomPerf(id) => {
+                if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == id) {
+                    acc.config.use_custom_perf = !acc.config.use_custom_perf;
+                    let label = if acc.config.use_custom_perf {
+                        "Perf: Manual (individual)"
+                    } else {
+                        "Perf: Global"
+                    };
+                    acc.push_history(label);
+                }
+                self.save_config();
+                self.sync_account_perf_policies();
+                self.invalidate();
+            }
+            UiAction::StepAccountFps(id, delta) => {
+                if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == id) {
+                    acc.config.use_custom_perf = true;
+                    acc.config.custom_fps = step_fps(acc.config.custom_fps, delta);
+                }
+                self.save_config();
+                self.sync_account_perf_policies();
+                self.invalidate();
+            }
+            UiAction::StepAccountZoom(id, delta) => {
+                if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == id) {
+                    acc.config.use_custom_perf = true;
+                    acc.config.custom_zoom_pct = step_zoom(acc.config.custom_zoom_pct, delta);
+                }
+                self.save_config();
+                self.sync_account_perf_policies();
+                self.invalidate();
+            }
+            UiAction::CycleAccountRenderScale(id) => {
+                if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == id) {
+                    acc.config.use_custom_perf = true;
+                    acc.config.custom_render_scale_pct =
+                        cycle_render_scale(acc.config.custom_render_scale_pct);
+                }
+                self.save_config();
+                self.sync_account_perf_policies();
+                self.invalidate();
+            }
             UiAction::ToggleEcoMode => {
                 self.config.eco_mode = !self.config.eco_mode;
                 self.save_config();
-                self.sync_account_fps_policies();
+                self.sync_account_perf_policies();
+                self.invalidate();
+            }
+            UiAction::StepGlobalActiveFps(delta) => {
+                self.config.global_active_fps = step_fps(self.config.global_active_fps, delta);
+                self.save_config();
+                self.sync_account_perf_policies();
+                self.invalidate();
+            }
+            UiAction::StepGlobalBackgroundFps(delta) => {
+                self.config.global_background_fps =
+                    step_fps(self.config.global_background_fps, delta);
+                self.save_config();
+                self.sync_account_perf_policies();
+                self.invalidate();
+            }
+            UiAction::StepGlobalTrayFps(delta) => {
+                self.config.global_tray_fps = step_fps(self.config.global_tray_fps, delta);
+                self.save_config();
+                self.sync_account_perf_policies();
+                self.invalidate();
+            }
+            UiAction::StepGlobalZoom(delta) => {
+                self.config.global_zoom_pct = step_zoom(self.config.global_zoom_pct, delta);
+                self.save_config();
+                self.sync_account_perf_policies();
+                self.invalidate();
+            }
+            UiAction::CycleGlobalRenderScale => {
+                self.config.global_render_scale_pct =
+                    cycle_render_scale(self.config.global_render_scale_pct);
+                self.save_config();
+                self.sync_account_perf_policies();
+                self.invalidate();
+            }
+            UiAction::ToggleUiAutoMode => {
+                self.config.ui_auto_mode = !self.config.ui_auto_mode;
+                self.save_config();
+                self.recompute_layout();
+                self.invalidate();
+            }
+            UiAction::TogglePeriodicGc => {
+                self.config.periodic_gc_enabled = !self.config.periodic_gc_enabled;
+                self.save_config();
+                self.invalidate();
+            }
+            UiAction::GlobalGcAll => {
+                let ids: Vec<String> = self
+                    .accounts
+                    .iter()
+                    .filter(|a| a.status == AccountStatus::Online)
+                    .map(|a| a.config.id.clone())
+                    .collect();
+                for id in ids {
+                    self.collect_garbage_by_id(&id);
+                }
+            }
+            UiAction::GlobalReloadAll => {
+                let ids: Vec<String> = self
+                    .accounts
+                    .iter()
+                    .filter(|a| a.status == AccountStatus::Online)
+                    .map(|a| a.config.id.clone())
+                    .collect();
+                for id in ids {
+                    self.webview.reload_account(&id);
+                    if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == id) {
+                        acc.push_history("Recarga global disparada");
+                    }
+                }
                 self.invalidate();
             }
             UiAction::MinimizeToTray => {
                 self.tray.hide_to_tray();
-                self.sync_account_fps_policies();
+                self.sync_account_perf_policies();
             }
         }
     }
@@ -788,7 +1002,7 @@ impl AppState {
             ram_mb: self.global_telemetry.total_ram_mb,
             cpu_pct: self.global_telemetry.total_cpu_pct,
         });
-        self.sync_account_fps_policies();
+        self.sync_account_perf_policies();
 
         let active_count = self.accounts.iter().filter(|a| a.status.is_active()).count();
         self.tray
@@ -909,10 +1123,11 @@ impl AppState {
             if let Some(acc) = self.accounts.get(idx) {
                 let id = acc.config.id.clone();
                 self.selected_id = Some(id);
+                self.inspector_tab = InspectorTab::Account;
                 self.config.layout_mode = LayoutMode::Focus;
                 self.save_config();
                 self.recompute_layout();
-                self.sync_account_fps_policies();
+                self.sync_account_perf_policies();
                 self.invalidate();
                 return true;
             }
@@ -999,12 +1214,10 @@ unsafe extern "system" fn main_wnd_proc(
                 &state.accounts,
                 state.selected_id.as_deref(),
                 &state.current_layout,
-                state.config.layout_mode,
+                &state.config,
                 state.inspector_tab,
                 &state.global_telemetry,
                 &state.global_samples,
-                state.config.minimize_to_tray,
-                state.config.eco_mode,
             );
             LRESULT(0)
         }
@@ -1058,7 +1271,7 @@ unsafe extern "system" fn main_wnd_proc(
         WM_SYSCOMMAND => {
             if (wparam.0 & 0xFFF0) as u32 == SC_MINIMIZE && state.config.minimize_to_tray {
                 state.tray.hide_to_tray();
-                state.sync_account_fps_policies();
+                state.sync_account_perf_policies();
                 LRESULT(0)
             } else {
                 DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -1067,7 +1280,7 @@ unsafe extern "system" fn main_wnd_proc(
         WM_CLOSE => {
             if state.config.minimize_to_tray_on_close && !state.force_exit {
                 state.tray.hide_to_tray();
-                state.sync_account_fps_policies();
+                state.sync_account_perf_policies();
             } else {
                 state.webview.close_all();
                 let _ = DestroyWindow(hwnd);
@@ -1077,7 +1290,7 @@ unsafe extern "system" fn main_wnd_proc(
         WM_TRAY_ICON => {
             match state.tray.handle_tray_message(lparam) {
                 TrayCommand::Restore => {
-                    state.sync_account_fps_policies();
+                    state.sync_account_perf_policies();
                     state.invalidate();
                 }
                 TrayCommand::OptimizeGcAll => {
@@ -1131,8 +1344,10 @@ unsafe extern "system" fn main_wnd_proc(
 fn main() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = SetCurrentProcessExplicitAppUserModelID(w!("IdleNav.Desktop.App"));
     }
     let _com = ComGuard::new();
+    let _job = JobGuard::new();
 
     log_info("IdleNav iniciando...");
     let config = AppConfig::load();
@@ -1153,11 +1368,15 @@ fn main() {
         .map(HINSTANCE::from)
         .unwrap_or_default();
     let cursor = unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() };
+    let small_icon = create_app_icon(16);
+    let big_icon = create_app_icon(32);
 
     let cls = WNDCLASSEXW {
         cbSize: size_of::<WNDCLASSEXW>() as u32,
         lpfnWndProc: Some(main_wnd_proc),
         hInstance: hinstance,
+        hIcon: big_icon.unwrap_or_default(),
+        hIconSm: small_icon.unwrap_or_default(),
         hCursor: cursor,
         lpszClassName: MAIN_CLASS_NAME,
         ..Default::default()
@@ -1169,7 +1388,7 @@ fn main() {
 
     let hwnd = match unsafe {
         CreateWindowExW(
-            WINDOW_EX_STYLE(0),
+            WS_EX_APPWINDOW,
             MAIN_CLASS_NAME,
             w!("IdleNav — Multi-Account Browser"),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_VISIBLE,
@@ -1198,6 +1417,12 @@ fn main() {
             (&dark_mode as *const BOOL) as *const c_void,
             size_of::<BOOL>() as u32,
         );
+        if let Some(icon) = small_icon {
+            let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(icon.0 as isize)));
+        }
+        if let Some(icon) = big_icon {
+            let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(icon.0 as isize)));
+        }
     }
 
     let app_state = Box::new(AppState::new(hwnd, config, ui));
@@ -1213,6 +1438,13 @@ fn main() {
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+
+        if let Some(icon) = small_icon {
+            let _ = DestroyIcon(icon);
+        }
+        if let Some(icon) = big_icon {
+            let _ = DestroyIcon(icon);
         }
     }
 
