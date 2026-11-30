@@ -1,0 +1,10 @@
+/target
+**/*.rs.bk
+*.pdb
+*.log
+data/
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+Desktop.ini

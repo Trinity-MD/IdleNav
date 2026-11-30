@@ -1,0 +1,1139 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod config;
+mod monitor;
+mod state;
+mod tray;
+mod ui;
+mod webview;
+
+use chrono::Local;
+use config::{
+    ensure_app_dirs, log_file_path, normalize_url, parse_extension_manifest, AccountConfig,
+    AppConfig, ExtensionConfig, LayoutMode,
+};
+use monitor::{ProcessMonitor, WebViewProcessSnapshot};
+use state::{AccountRuntime, AccountStatus, GlobalTelemetry, InspectorTab, UiAction};
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::mem::size_of;
+use std::time::{Duration, Instant};
+use tray::{TrayCommand, TrayManager, WM_TRAY_ICON};
+use ui::dialogs::{pick_extension_folder, show_account_dialog, show_error_box};
+use ui::layout::{compute_layout, AppLayout, Rect};
+use ui::UiRenderer;
+use webview::{WebViewEvent, WebViewManager, WM_APP_WEBVIEW_EVENT};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, InvalidateRect};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_MENU,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+    DispatchMessageW, GetClientRect, GetMessageW, GetWindowLongPtrW, KillTimer, LoadCursorW,
+    PostQuitMessage, RegisterClassExW, SetTimer, SetWindowLongPtrW, ShowWindow, TrackPopupMenu,
+    TranslateMessage, CREATESTRUCTW, CW_USEDEFAULT, GWLP_USERDATA, IDC_ARROW, MF_SEPARATOR,
+    MF_STRING, MINMAXINFO, MSG, SC_MINIMIZE, SW_SHOW, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONDOWN, WM_SIZE,
+    WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
+    WS_VISIBLE,
+};
+use windows_core::{w, BOOL, PCWSTR};
+
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
+const MAIN_CLASS_NAME: PCWSTR = w!("IdleNavMainWindow");
+const TIMER_TELEMETRY_ID: usize = 1;
+const TELEMETRY_INTERVAL_MS: u32 = 1000;
+const AUTO_OPTIMIZE_COOLDOWN: Duration = Duration::from_secs(300);
+
+const CTX_FOCUS: usize = 2001;
+const CTX_TOGGLE_POWER: usize = 2002;
+const CTX_OPTIMIZE: usize = 2003;
+const CTX_LIGHT_GC: usize = 2004;
+const CTX_EDIT: usize = 2005;
+const CTX_DELETE: usize = 2006;
+
+fn log_info(msg: &str) {
+    let _ = ensure_app_dirs();
+    if let Ok(mut file) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_file_path())
+    {
+        let ts = Local::now().format("%Y-%m-%d %H:%M:%S");
+        let _ = writeln!(file, "[{ts}] {msg}");
+    }
+}
+
+struct ComGuard {
+    should_uninit: bool,
+}
+
+impl ComGuard {
+    fn new() -> Self {
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        Self {
+            should_uninit: hr.0 == 0 || hr.0 == 1,
+        }
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
+struct AppState {
+    hwnd: HWND,
+    config: AppConfig,
+    accounts: Vec<AccountRuntime>,
+    selected_id: Option<String>,
+    inspector_tab: InspectorTab,
+    ui: UiRenderer,
+    tray: TrayManager,
+    monitor: ProcessMonitor,
+    webview: WebViewManager,
+    latest_snapshot: WebViewProcessSnapshot,
+    global_telemetry: GlobalTelemetry,
+    current_layout: AppLayout,
+    last_gc_tick: Instant,
+    last_auto_opt_by_acc: HashMap<String, Instant>,
+    force_exit: bool,
+    mouse_tracked: bool,
+    startup_accounts_started: bool,
+}
+
+impl AppState {
+    fn new(hwnd: HWND, config: AppConfig, ui: UiRenderer) -> Self {
+        let accounts: Vec<AccountRuntime> = config
+            .accounts
+            .iter()
+            .cloned()
+            .map(AccountRuntime::from_config)
+            .collect();
+        let selected_id = accounts.first().map(|a| a.config.id.clone());
+        let tray = TrayManager::new(hwnd);
+        let monitor = ProcessMonitor::new();
+        let mut webview = WebViewManager::new(hwnd, config.extensions.clone());
+        if let Err(err) = webview.init_environment() {
+            log_info(&format!("Erro ao inicializar WebView2: {err}"));
+        } else {
+            log_info("Inicialização do ambiente WebView2 solicitada (AreBrowserExtensionsEnabled=true)");
+        }
+
+        let mut app = Self {
+            hwnd,
+            config,
+            accounts,
+            selected_id,
+            inspector_tab: InspectorTab::Overview,
+            ui,
+            tray,
+            monitor,
+            webview,
+            latest_snapshot: WebViewProcessSnapshot::default(),
+            global_telemetry: GlobalTelemetry::default(),
+            current_layout: AppLayout {
+                sidebar_rect: Rect::default(),
+                center_rect: Rect::default(),
+                inspector_rect: Rect::default(),
+                status_bar_rect: Rect::default(),
+                tiles: Vec::new(),
+            },
+            last_gc_tick: Instant::now(),
+            last_auto_opt_by_acc: HashMap::new(),
+            force_exit: false,
+            mouse_tracked: false,
+            startup_accounts_started: false,
+        };
+        app.recompute_layout();
+        app
+    }
+
+    fn save_config(&mut self) {
+        self.config.accounts = self.accounts.iter().map(|a| a.config.clone()).collect();
+        if let Err(err) = self.config.save() {
+            log_info(&format!("Falha ao salvar config.json: {err}"));
+        }
+    }
+
+    fn invalidate(&self) {
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    fn visible_attached_account_ids(&self) -> Vec<String> {
+        self.accounts
+            .iter()
+            .filter(|a| a.status.is_active() && !self.webview.is_detached(&a.config.id))
+            .map(|a| a.config.id.clone())
+            .collect()
+    }
+
+    fn recompute_layout(&mut self) {
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut rc);
+        }
+        let cw = (rc.right - rc.left).max(1);
+        let ch = (rc.bottom - rc.top).max(1);
+        let visible_ids = self.visible_attached_account_ids();
+
+        self.current_layout = compute_layout(
+            cw,
+            ch,
+            self.config.sidebar_visible,
+            self.config.inspector_visible,
+            self.config.layout_mode,
+            &visible_ids,
+            self.selected_id.as_deref(),
+        );
+
+        let webview_tiles: Vec<(String, Rect, bool)> = self
+            .current_layout
+            .tiles
+            .iter()
+            .map(|t| (t.account_id.clone(), t.webview_rect, t.is_top))
+            .collect();
+        self.webview.apply_layout(&webview_tiles);
+    }
+
+    fn tile_rect_for(&self, account_id: &str) -> Rect {
+        self.current_layout
+            .tiles
+            .iter()
+            .find(|t| t.account_id == account_id)
+            .map(|t| t.webview_rect)
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| {
+                let c = self.current_layout.center_rect;
+                Rect::new(c.x, c.y + 28, c.w.max(320), (c.h - 28).max(240))
+            })
+    }
+
+    fn start_account_by_id(&mut self, account_id: &str) {
+        if !self.webview.is_env_ready() {
+            if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == account_id) {
+                acc.status = AccountStatus::Starting;
+                acc.push_history("Aguardando ambiente WebView2...");
+            }
+            return;
+        }
+
+        let Some(idx) = self.accounts.iter().position(|a| a.config.id == account_id) else {
+            return;
+        };
+
+        let (profile, url, name) = {
+            let acc = &mut self.accounts[idx];
+            acc.status = AccountStatus::Starting;
+            acc.started_at = None;
+            acc.frame_id = None;
+            acc.renderer_pid = None;
+            acc.push_history("Iniciando sessão WebView2 isolada");
+            (
+                acc.config.profile_name.clone(),
+                acc.config.url.clone(),
+                acc.config.name.clone(),
+            )
+        };
+
+        self.recompute_layout();
+        let rect = self.tile_rect_for(account_id);
+        if let Err(err) = self
+            .webview
+            .start_account(account_id, &profile, &url, self.hwnd, rect)
+        {
+            log_info(&format!("Erro ao iniciar conta '{name}': {err}"));
+            if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == account_id) {
+                acc.status = AccountStatus::Error(err.to_string());
+                acc.push_history(format!("Erro ao iniciar: {err}"));
+            }
+        }
+        self.recompute_layout();
+        self.invalidate();
+    }
+
+    fn stop_account_by_id(&mut self, account_id: &str) {
+        self.webview.stop_account(account_id);
+        if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == account_id) {
+            acc.status = AccountStatus::Offline;
+            acc.started_at = None;
+            acc.frame_id = None;
+            acc.renderer_pid = None;
+            acc.ram_ws_mb = 0.0;
+            acc.ram_private_mb = 0.0;
+            acc.cpu_pct = 0.0;
+            acc.is_detached = false;
+            acc.push_history("Conta desligada manualmente");
+        }
+        self.recompute_layout();
+        self.invalidate();
+    }
+
+    fn optimize_account_by_id(&mut self, account_id: &str, reason: &str) {
+        if !self.webview.is_env_ready() {
+            return;
+        }
+        let Some(idx) = self.accounts.iter().position(|a| a.config.id == account_id) else {
+            return;
+        };
+        let prev_ram = self.accounts[idx].ram_ws_mb;
+        let profile = self.accounts[idx].config.profile_name.clone();
+        let url = self.accounts[idx].config.url.clone();
+
+        {
+            let acc = &mut self.accounts[idx];
+            acc.status = AccountStatus::Starting;
+            acc.started_at = None;
+            acc.frame_id = None;
+            acc.renderer_pid = None;
+            acc.is_detached = false;
+            acc.push_history(format!("{reason} (estava com {:.0} MB)", prev_ram));
+        }
+
+        let rect = self.tile_rect_for(account_id);
+        if let Err(err) = self
+            .webview
+            .optimize_account(account_id, &profile, &url, self.hwnd, rect)
+        {
+            if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == account_id) {
+                acc.status = AccountStatus::Error(err.to_string());
+                acc.push_history(format!("Falha ao recriar processo: {err}"));
+            }
+        }
+        self.recompute_layout();
+        self.invalidate();
+    }
+
+    fn collect_garbage_by_id(&mut self, account_id: &str) {
+        if self.webview.collect_garbage(account_id) {
+            if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == account_id) {
+                acc.push_history("GC leve executado (sem recarregar)");
+            }
+            self.invalidate();
+        }
+    }
+
+    fn start_auto_accounts_on_ready(&mut self) {
+        if self.startup_accounts_started {
+            return;
+        }
+        self.startup_accounts_started = true;
+        let to_start: Vec<String> = self
+            .accounts
+            .iter()
+            .filter(|a| a.config.auto_start || a.status == AccountStatus::Starting)
+            .map(|a| a.config.id.clone())
+            .collect();
+        for id in to_start {
+            self.start_account_by_id(&id);
+        }
+    }
+
+    fn handle_webview_events(&mut self) {
+        let events = self.webview.drain_events();
+        if events.is_empty() {
+            return;
+        }
+
+        let mut layout_changed = false;
+        for ev in events {
+            match ev {
+                WebViewEvent::EnvironmentReady => {
+                    log_info("WebView2 environment ready");
+                    self.start_auto_accounts_on_ready();
+                    layout_changed = true;
+                }
+                WebViewEvent::EnvironmentFailed(err) => {
+                    log_info(&format!("WebView2 environment failed: {err}"));
+                    show_error_box(self.hwnd, "Erro no WebView2", &err);
+                }
+                WebViewEvent::AccountReady {
+                    account_id,
+                    frame_id,
+                    browser_pid,
+                    history_msg,
+                } => {
+                    if let Some(pid) = browser_pid {
+                        self.latest_snapshot.browser_pid = Some(pid);
+                    }
+                    if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == account_id) {
+                        acc.status = AccountStatus::Online;
+                        acc.started_at = Some(Instant::now());
+                        acc.frame_id = frame_id;
+                        acc.push_history(history_msg);
+                    }
+                    layout_changed = true;
+                }
+                WebViewEvent::AccountFailed { account_id, error } => {
+                    if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == account_id) {
+                        acc.status = AccountStatus::Error(error.clone());
+                        acc.push_history(format!("Falha ao abrir: {error}"));
+                    }
+                    layout_changed = true;
+                }
+                WebViewEvent::AccountProcessFailed { account_id, reason } => {
+                    log_info(&format!("ProcessFailed em {account_id}: {reason}"));
+                    self.optimize_account_by_id(
+                        &account_id,
+                        &format!("Auto-recuperação após queda ({reason})"),
+                    );
+                }
+                WebViewEvent::ExtensionLoaded { account_id, ext } => {
+                    if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == account_id) {
+                        if let Some(existing) =
+                            acc.loaded_extensions.iter_mut().find(|e| e.path == ext.path)
+                        {
+                            *existing = ext.clone();
+                        } else {
+                            acc.loaded_extensions.push(ext.clone());
+                        }
+                        acc.push_history(format!("Extensão carregada: {}", ext.name));
+                    }
+                }
+                WebViewEvent::ExtensionLoadError {
+                    account_id,
+                    path,
+                    error,
+                } => {
+                    log_info(&format!("Erro extensão ({path}): {error}"));
+                    if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == account_id) {
+                        acc.push_history(format!("Erro extensão: {error}"));
+                    }
+                }
+                WebViewEvent::HistoryNote {
+                    account_id,
+                    message,
+                } => {
+                    if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == account_id) {
+                        acc.is_detached = self.webview.is_detached(&account_id);
+                        acc.push_history(message);
+                    }
+                    layout_changed = true;
+                }
+                WebViewEvent::ProcessSnapshot(snapshot) => {
+                    self.latest_snapshot = snapshot;
+                }
+            }
+        }
+
+        if layout_changed {
+            self.recompute_layout();
+        }
+        self.invalidate();
+    }
+
+    fn dispatch_action(&mut self, action: UiAction) {
+        match action {
+            UiAction::SelectAccount(id) => {
+                self.selected_id = Some(id);
+                if self.config.layout_mode == LayoutMode::Focus {
+                    self.recompute_layout();
+                }
+                self.invalidate();
+            }
+            UiAction::AddAccountDialog => {
+                if let Some(res) = show_account_dialog(self.hwnd, None) {
+                    let mut cfg = AccountConfig::new(res.name, res.url, res.group);
+                    cfg.auto_start = res.auto_start;
+                    cfg.auto_optimize_enabled = res.auto_optimize_enabled;
+                    cfg.auto_optimize_threshold_mb = res.auto_optimize_threshold_mb;
+
+                    let id = cfg.id.clone();
+                    let should_start = cfg.auto_start;
+                    let mut rt = AccountRuntime::from_config(cfg);
+                    rt.push_history("Conta criada");
+                    self.accounts.push(rt);
+                    self.selected_id = Some(id.clone());
+                    self.save_config();
+
+                    if should_start {
+                        self.start_account_by_id(&id);
+                    } else {
+                        self.recompute_layout();
+                        self.invalidate();
+                    }
+                }
+            }
+            UiAction::EditAccountDialog(id) => {
+                let existing = self
+                    .accounts
+                    .iter()
+                    .find(|a| a.config.id == id)
+                    .map(|a| a.config.clone());
+                if let Some(existing_cfg) = existing {
+                    if let Some(res) = show_account_dialog(self.hwnd, Some(&existing_cfg)) {
+                        let new_url = normalize_url(&res.url);
+                        let mut url_changed = false;
+                        if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == id) {
+                            url_changed = acc.config.url != new_url;
+                            acc.config.name = if res.name.trim().is_empty() {
+                                acc.config.name.clone()
+                            } else {
+                                res.name.trim().to_string()
+                            };
+                            acc.config.url = new_url.clone();
+                            acc.config.group = if res.group.trim().is_empty() {
+                                config::DEFAULT_GROUP.to_string()
+                            } else {
+                                res.group.trim().to_string()
+                            };
+                            acc.config.auto_start = res.auto_start;
+                            acc.config.auto_optimize_enabled = res.auto_optimize_enabled;
+                            acc.config.auto_optimize_threshold_mb = res.auto_optimize_threshold_mb;
+                            acc.push_history("Configurações atualizadas");
+                        }
+                        self.save_config();
+                        if url_changed {
+                            self.webview.navigate_home(&id, &new_url);
+                        }
+                        self.invalidate();
+                    }
+                }
+            }
+            UiAction::DeleteAccount(id) => {
+                self.webview.stop_account(&id);
+                self.accounts.retain(|a| a.config.id != id);
+                if self.selected_id.as_deref() == Some(&id) {
+                    self.selected_id = self.accounts.first().map(|a| a.config.id.clone());
+                }
+                self.save_config();
+                self.recompute_layout();
+                self.invalidate();
+            }
+            UiAction::TogglePower(id) => {
+                let is_active = self
+                    .accounts
+                    .iter()
+                    .find(|a| a.config.id == id)
+                    .map(|a| a.status.is_active())
+                    .unwrap_or(false);
+                if is_active {
+                    self.stop_account_by_id(&id);
+                } else {
+                    self.start_account_by_id(&id);
+                }
+            }
+            UiAction::ReloadAccount(id) => {
+                self.webview.reload_account(&id);
+                if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == id) {
+                    acc.push_history("Página recarregada");
+                }
+                self.invalidate();
+            }
+            UiAction::HomeAccount(id) => {
+                let url = self
+                    .accounts
+                    .iter()
+                    .find(|a| a.config.id == id)
+                    .map(|a| a.config.url.clone());
+                if let Some(u) = url {
+                    self.webview.navigate_home(&id, &u);
+                    if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == id) {
+                        acc.push_history("Voltou para URL inicial");
+                    }
+                    self.invalidate();
+                }
+            }
+            UiAction::OptimizeAccount(id) => {
+                self.optimize_account_by_id(&id, "Otimização manual");
+            }
+            UiAction::LightGcAccount(id) => {
+                self.collect_garbage_by_id(&id);
+            }
+            UiAction::ToggleAutoOptimize(id) => {
+                if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == id) {
+                    acc.config.auto_optimize_enabled = !acc.config.auto_optimize_enabled;
+                    let state_str = if acc.config.auto_optimize_enabled {
+                        format!("ligado (> {} MB)", acc.config.auto_optimize_threshold_mb)
+                    } else {
+                        "desligado".to_string()
+                    };
+                    acc.push_history(format!("Auto-otimizar: {state_str}"));
+                }
+                self.save_config();
+                self.invalidate();
+            }
+            UiAction::DetachOrReattachAccount(id) => {
+                let name = self
+                    .accounts
+                    .iter()
+                    .find(|a| a.config.id == id)
+                    .map(|a| format!("IdleNav — {}", a.config.name))
+                    .unwrap_or_else(|| "IdleNav — Conta".to_string());
+                if self.webview.is_detached(&id) {
+                    let rect = self.tile_rect_for(&id);
+                    self.webview.reattach_account(&id, self.hwnd, rect);
+                } else {
+                    self.webview.detach_account(&id, &name);
+                }
+                if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == id) {
+                    acc.is_detached = self.webview.is_detached(&id);
+                }
+                self.recompute_layout();
+                self.invalidate();
+            }
+            UiAction::FocusAccount(id) => {
+                self.selected_id = Some(id);
+                self.config.layout_mode = if self.config.layout_mode == LayoutMode::Focus {
+                    LayoutMode::Grid
+                } else {
+                    LayoutMode::Focus
+                };
+                self.save_config();
+                self.recompute_layout();
+                self.invalidate();
+            }
+            UiAction::SetLayoutMode(mode) => {
+                self.config.layout_mode = mode;
+                self.save_config();
+                self.recompute_layout();
+                self.invalidate();
+            }
+            UiAction::ToggleSidebar => {
+                self.config.sidebar_visible = !self.config.sidebar_visible;
+                self.save_config();
+                self.recompute_layout();
+                self.invalidate();
+            }
+            UiAction::ToggleInspector => {
+                self.config.inspector_visible = !self.config.inspector_visible;
+                self.save_config();
+                self.recompute_layout();
+                self.invalidate();
+            }
+            UiAction::SwitchInspectorTab(tab) => {
+                self.inspector_tab = tab;
+                self.invalidate();
+            }
+            UiAction::AddExtensionFolder => {
+                if let Some(folder) = pick_extension_folder(self.hwnd) {
+                    match parse_extension_manifest(&folder) {
+                        Ok(manifest) => {
+                            let path_str = folder.to_string_lossy().to_string();
+                            let ext_cfg = ExtensionConfig {
+                                path: path_str.clone(),
+                                enabled: true,
+                                cached_name: Some(manifest.name.clone()),
+                                cached_popup: manifest.popup_page.clone(),
+                                cached_options: manifest.options_page.clone(),
+                            };
+                            if let Some(existing) = self
+                                .config
+                                .extensions
+                                .iter_mut()
+                                .find(|e| e.path.eq_ignore_ascii_case(&path_str))
+                            {
+                                *existing = ext_cfg.clone();
+                            } else {
+                                self.config.extensions.push(ext_cfg.clone());
+                            }
+                            self.save_config();
+                            self.webview
+                                .set_configured_extensions(self.config.extensions.clone());
+                            self.webview.add_extension_to_active_profiles(&ext_cfg);
+                            self.inspector_tab = InspectorTab::Extensions;
+                            self.invalidate();
+                        }
+                        Err(err) => {
+                            show_error_box(self.hwnd, "Extensão inválida", &err);
+                        }
+                    }
+                }
+            }
+            UiAction::RemoveExtension(ext_key) => {
+                let mut target_path = ext_key.clone();
+                for acc in &mut self.accounts {
+                    if let Some(found) = acc
+                        .loaded_extensions
+                        .iter()
+                        .find(|e| e.id == ext_key || e.path == ext_key)
+                    {
+                        target_path = found.path.clone();
+                    }
+                    acc.loaded_extensions
+                        .retain(|e| e.id != ext_key && e.path != ext_key);
+                }
+                self.config
+                    .extensions
+                    .retain(|e| e.path != ext_key && e.path != target_path);
+                self.save_config();
+                self.webview.remove_extension_from_active_profiles(&ext_key);
+                if target_path != ext_key {
+                    self.webview
+                        .remove_extension_from_active_profiles(&target_path);
+                }
+                self.invalidate();
+            }
+            UiAction::OpenExtensionPage {
+                account_id,
+                url,
+                title,
+            } => {
+                let profile_name = self
+                    .accounts
+                    .iter()
+                    .find(|a| a.config.id == account_id)
+                    .map(|a| a.config.profile_name.clone());
+                if let Some(profile) = profile_name {
+                    if let Err(err) =
+                        self.webview
+                            .open_extension_popup(&profile, &url, &title, self.hwnd)
+                    {
+                        show_error_box(
+                            self.hwnd,
+                            "Erro ao abrir extensão",
+                            &format!("Não foi possível abrir a página da extensão: {err}"),
+                        );
+                    }
+                }
+            }
+            UiAction::MinimizeToTray => {
+                self.tray.hide_to_tray();
+            }
+        }
+    }
+
+    fn on_timer(&mut self) {
+        self.webview.request_process_snapshot();
+        self.global_telemetry = self
+            .monitor
+            .update(&mut self.accounts, &self.latest_snapshot);
+
+        let active_count = self.accounts.iter().filter(|a| a.status.is_active()).count();
+        self.tray
+            .update_tooltip(active_count, self.global_telemetry.total_ram_mb);
+
+        // Optional lightweight V8 GC (does NOT reload the page).
+        if self.config.periodic_gc_enabled
+            && self.last_gc_tick.elapsed()
+                >= Duration::from_secs(self.config.periodic_gc_interval_secs)
+        {
+            self.last_gc_tick = Instant::now();
+            let active_ids: Vec<String> = self
+                .accounts
+                .iter()
+                .filter(|a| a.status == AccountStatus::Online)
+                .map(|a| a.config.id.clone())
+                .collect();
+            for id in active_ids {
+                self.webview.collect_garbage(&id);
+            }
+        }
+
+        // Optional per-account auto-optimize (strictly OFF by default).
+        let now = Instant::now();
+        let to_auto_opt: Vec<(String, u32)> = self
+            .accounts
+            .iter()
+            .filter_map(|acc| {
+                if acc.status == AccountStatus::Online
+                    && acc.config.auto_optimize_enabled
+                    && acc.ram_ws_mb >= acc.config.auto_optimize_threshold_mb as f32
+                {
+                    let cooled_down = self
+                        .last_auto_opt_by_acc
+                        .get(&acc.config.id)
+                        .map_or(true, |t| now.duration_since(*t) >= AUTO_OPTIMIZE_COOLDOWN);
+                    if cooled_down {
+                        return Some((acc.config.id.clone(), acc.config.auto_optimize_threshold_mb));
+                    }
+                }
+                None
+            })
+            .collect();
+
+        for (id, threshold_mb) in to_auto_opt {
+            self.last_auto_opt_by_acc.insert(id.clone(), now);
+            self.optimize_account_by_id(
+                &id,
+                &format!("Auto-otimização (> {threshold_mb} MB)"),
+            );
+        }
+
+        if !self.tray.is_in_tray() {
+            self.invalidate();
+        }
+    }
+
+    fn show_account_context_menu(&mut self, account_id: &str, client_x: i32, client_y: i32) {
+        let Some(acc) = self.accounts.iter().find(|a| a.config.id == account_id) else {
+            return;
+        };
+        let is_active = acc.status.is_active();
+        let Ok(hmenu) = (unsafe { CreatePopupMenu() }) else {
+            return;
+        };
+
+        unsafe {
+            let _ = AppendMenuW(hmenu, MF_STRING, CTX_FOCUS, w!("Alternar Foco / Grade"));
+            let _ = AppendMenuW(
+                hmenu,
+                MF_STRING,
+                CTX_TOGGLE_POWER,
+                if is_active { w!("Desligar") } else { w!("Ligar") },
+            );
+            if is_active {
+                let _ = AppendMenuW(hmenu, MF_STRING, CTX_OPTIMIZE, w!("Otimizar (recriar)"));
+                let _ = AppendMenuW(hmenu, MF_STRING, CTX_LIGHT_GC, w!("GC Leve (sem reload)"));
+            }
+            let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(hmenu, MF_STRING, CTX_EDIT, w!("Editar conta"));
+            let _ = AppendMenuW(hmenu, MF_STRING, CTX_DELETE, w!("Excluir conta"));
+
+            let mut pt = POINT {
+                x: client_x,
+                y: client_y,
+            };
+            let _ = ClientToScreen(self.hwnd, &mut pt);
+            let cmd = TrackPopupMenu(
+                hmenu,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                pt.x,
+                pt.y,
+                None,
+                self.hwnd,
+                None,
+            );
+            let _ = DestroyMenu(hmenu);
+
+            let id = account_id.to_string();
+            match cmd.0 as usize {
+                CTX_FOCUS => self.dispatch_action(UiAction::FocusAccount(id)),
+                CTX_TOGGLE_POWER => self.dispatch_action(UiAction::TogglePower(id)),
+                CTX_OPTIMIZE => self.dispatch_action(UiAction::OptimizeAccount(id)),
+                CTX_LIGHT_GC => self.dispatch_action(UiAction::LightGcAccount(id)),
+                CTX_EDIT => self.dispatch_action(UiAction::EditAccountDialog(id)),
+                CTX_DELETE => self.dispatch_action(UiAction::DeleteAccount(id)),
+                _ => {}
+            }
+        }
+    }
+
+    fn handle_shortcut(&mut self, vk: u32) -> bool {
+        let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+        let alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0;
+
+        if alt && (b'1'..=b'9').contains(&(vk as u8)) {
+            let idx = (vk as u8 - b'1') as usize;
+            if let Some(acc) = self.accounts.get(idx) {
+                let id = acc.config.id.clone();
+                self.selected_id = Some(id);
+                self.config.layout_mode = LayoutMode::Focus;
+                self.save_config();
+                self.recompute_layout();
+                self.invalidate();
+                return true;
+            }
+        }
+
+        if ctrl {
+            match vk as u8 {
+                b'G' => {
+                    let next = if self.config.layout_mode == LayoutMode::Focus {
+                        LayoutMode::Grid
+                    } else {
+                        LayoutMode::Focus
+                    };
+                    self.dispatch_action(UiAction::SetLayoutMode(next));
+                    return true;
+                }
+                b'B' => {
+                    self.dispatch_action(UiAction::ToggleSidebar);
+                    return true;
+                }
+                b'I' => {
+                    self.dispatch_action(UiAction::ToggleInspector);
+                    return true;
+                }
+                b'N' => {
+                    self.dispatch_action(UiAction::AddAccountDialog);
+                    return true;
+                }
+                b'Q' => {
+                    self.force_exit = true;
+                    unsafe {
+                        let _ = DestroyWindow(self.hwnd);
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
+        false
+    }
+}
+
+fn lparam_point(lparam: LPARAM) -> (i32, i32) {
+    let x = (lparam.0 & 0xFFFF) as i16 as i32;
+    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+    (x, y)
+}
+
+unsafe extern "system" fn main_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_NCCREATE {
+        let cs = &*(lparam.0 as *const CREATESTRUCTW);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
+    if ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let state = &mut *ptr;
+
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_GETMINMAXINFO => {
+            let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+            mmi.ptMinTrackSize.x = 860;
+            mmi.ptMinTrackSize.y = 560;
+            LRESULT(0)
+        }
+        WM_SIZE => {
+            state.recompute_layout();
+            state.invalidate();
+            LRESULT(0)
+        }
+        WM_PAINT => {
+            state.ui.paint(
+                hwnd,
+                &state.accounts,
+                state.selected_id.as_deref(),
+                &state.current_layout,
+                state.config.layout_mode,
+                state.inspector_tab,
+                &state.global_telemetry,
+                state.config.minimize_to_tray,
+            );
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            if !state.mouse_tracked {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+                state.mouse_tracked = true;
+            }
+            let (x, y) = lparam_point(lparam);
+            if state.ui.set_hover(x, y) {
+                state.invalidate();
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            state.mouse_tracked = false;
+            if state.ui.set_hover(-1, -1) {
+                state.invalidate();
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = lparam_point(lparam);
+            if let Some(action) = state.ui.hit_test(x, y) {
+                state.dispatch_action(action);
+            }
+            LRESULT(0)
+        }
+        WM_RBUTTONDOWN => {
+            let (x, y) = lparam_point(lparam);
+            if let Some(UiAction::SelectAccount(id)) = state.ui.hit_test(x, y) {
+                state.selected_id = Some(id.clone());
+                state.invalidate();
+                state.show_account_context_menu(&id, x, y);
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if state.handle_shortcut(wparam.0 as u32) {
+                LRESULT(0)
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        WM_SYSCOMMAND => {
+            if (wparam.0 & 0xFFF0) as u32 == SC_MINIMIZE && state.config.minimize_to_tray {
+                state.tray.hide_to_tray();
+                LRESULT(0)
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        WM_CLOSE => {
+            if state.config.minimize_to_tray_on_close && !state.force_exit {
+                state.tray.hide_to_tray();
+            } else {
+                state.webview.close_all();
+                let _ = DestroyWindow(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_TRAY_ICON => {
+            match state.tray.handle_tray_message(lparam) {
+                TrayCommand::Restore => state.invalidate(),
+                TrayCommand::OptimizeGcAll => {
+                    let ids: Vec<String> = state
+                        .accounts
+                        .iter()
+                        .filter(|a| a.status == AccountStatus::Online)
+                        .map(|a| a.config.id.clone())
+                        .collect();
+                    for id in ids {
+                        state.collect_garbage_by_id(&id);
+                    }
+                }
+                TrayCommand::Exit => {
+                    state.force_exit = true;
+                    state.webview.close_all();
+                    let _ = DestroyWindow(hwnd);
+                }
+                TrayCommand::None => {}
+            }
+            LRESULT(0)
+        }
+        WM_APP_WEBVIEW_EVENT => {
+            state.handle_webview_events();
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_TELEMETRY_ID {
+                state.on_timer();
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            let _ = KillTimer(Some(hwnd), TIMER_TELEMETRY_ID);
+            state.webview.close_all();
+            state.save_config();
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        WM_NCDESTROY => {
+            let boxed_ptr = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut AppState;
+            if !boxed_ptr.is_null() {
+                drop(Box::from_raw(boxed_ptr));
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn main() {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    let _com = ComGuard::new();
+
+    log_info("IdleNav iniciando...");
+    let config = AppConfig::load();
+    let ui = match UiRenderer::new() {
+        Ok(u) => u,
+        Err(err) => {
+            log_info(&format!("Falha ao iniciar Direct2D/DirectWrite: {err}"));
+            show_error_box(
+                HWND::default(),
+                "Erro de Inicialização",
+                &format!("Não foi possível inicializar Direct2D/DirectWrite: {err}"),
+            );
+            return;
+        }
+    };
+
+    let hinstance = unsafe { GetModuleHandleW(PCWSTR::null()) }
+        .map(HINSTANCE::from)
+        .unwrap_or_default();
+    let cursor = unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() };
+
+    let cls = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(main_wnd_proc),
+        hInstance: hinstance,
+        hCursor: cursor,
+        lpszClassName: MAIN_CLASS_NAME,
+        ..Default::default()
+    };
+
+    unsafe {
+        RegisterClassExW(&cls);
+    }
+
+    let hwnd = match unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            MAIN_CLASS_NAME,
+            w!("IdleNav — Multi-Account Browser"),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            1360,
+            820,
+            None,
+            None,
+            Some(hinstance),
+            None,
+        )
+    } {
+        Ok(h) => h,
+        Err(err) => {
+            log_info(&format!("Falha ao criar janela principal: {err}"));
+            return;
+        }
+    };
+
+    let dark_mode = BOOL::from(true);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark_mode as *const BOOL) as *const c_void,
+            size_of::<BOOL>() as u32,
+        );
+    }
+
+    let app_state = Box::new(AppState::new(hwnd, config, ui));
+    let state_ptr = Box::into_raw(app_state);
+
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetTimer(Some(hwnd), TIMER_TELEMETRY_ID, TELEMETRY_INTERVAL_MS, None);
+        let _ = InvalidateRect(Some(hwnd), None, false);
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    log_info("IdleNav encerrado.");
+}
