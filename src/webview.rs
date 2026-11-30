@@ -26,7 +26,8 @@ use webview2_com::{
     take_pwstr, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     BrowserExtensionRemoveCompletedHandler, CallDevToolsProtocolMethodCompletedHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, GetProcessExtendedInfosCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, ExecuteScriptCompletedHandler,
+    GetProcessExtendedInfosCompletedHandler, NavigationCompletedEventHandler,
     ProcessFailedEventHandler, ProfileAddBrowserExtensionCompletedHandler,
     ProfileGetBrowserExtensionsCompletedHandler,
 };
@@ -151,6 +152,8 @@ struct AccountRuntimeEntry {
     controller: Rc<RefCell<Option<ICoreWebView2Controller>>>,
     webview: Option<ICoreWebView2>,
     process_failed_token: Option<i64>,
+    nav_completed_token: Option<i64>,
+    target_fps: Rc<Cell<u32>>,
     popout_hwnd: Rc<Cell<isize>>,
     detached: Arc<AtomicBool>,
 }
@@ -283,6 +286,7 @@ impl WebViewManager {
         self.next_generation = self.next_generation.wrapping_add(1).max(1);
 
         let controller_cell = Rc::new(RefCell::new(None));
+        let target_fps_cell = Rc::new(Cell::new(20));
         {
             let mut map = self.accounts.borrow_mut();
             map.insert(
@@ -293,6 +297,8 @@ impl WebViewManager {
                     controller: Rc::clone(&controller_cell),
                     webview: None,
                     process_failed_token: None,
+                    nav_completed_token: None,
+                    target_fps: Rc::clone(&target_fps_cell),
                     popout_hwnd: Rc::new(Cell::new(0)),
                     detached: Arc::new(AtomicBool::new(false)),
                 },
@@ -418,6 +424,27 @@ impl WebViewManager {
                 &handler,
             )
             .is_ok()
+        }
+    }
+
+    /// Updates the in-page `requestAnimationFrame` target FPS for an active account.
+    /// `0` means native 60 FPS VSync; `> 0` paces `rAF` to that FPS to cut GPU/CPU usage.
+    pub fn set_account_target_fps(&self, account_id: &str, fps: u32) {
+        let (fps_cell, wv_opt) = {
+            let map = self.accounts.borrow();
+            let Some(entry) = map.get(account_id) else {
+                return;
+            };
+            (Rc::clone(&entry.target_fps), entry.webview.clone())
+        };
+
+        if fps_cell.get() == fps {
+            return;
+        }
+        fps_cell.set(fps);
+
+        if let Some(wv) = wv_opt {
+            apply_target_fps_script(&wv, fps);
         }
     }
 
@@ -1128,6 +1155,22 @@ fn on_account_controller_created(
     }));
     let pf_ok = unsafe { webview.add_ProcessFailed(&pf_handler, &mut pf_token) }.is_ok();
 
+    let mut nav_token = 0i64;
+    let nav_done_id = account_id.to_string();
+    let nav_done_accounts = Rc::clone(accounts);
+    let nav_done_handler = NavigationCompletedEventHandler::create(Box::new(move |wv_opt, _args| {
+        let fps = nav_done_accounts
+            .borrow()
+            .get(&nav_done_id)
+            .filter(|e| e.generation == generation)
+            .map(|e| e.target_fps.get());
+        if let (Some(fps), Some(wv)) = (fps, wv_opt) {
+            apply_target_fps_script(&wv, fps);
+        }
+        Ok(())
+    }));
+    let nav_ok = unsafe { webview.add_NavigationCompleted(&nav_done_handler, &mut nav_token) }.is_ok();
+
     let frame_id = webview.cast::<ICoreWebView2_20>().ok().and_then(|wv20| {
         let mut fid = 0u32;
         unsafe { wv20.FrameId(&mut fid).ok().map(|_| fid) }
@@ -1144,7 +1187,7 @@ fn on_account_controller_created(
     };
 
     // Store controller and webview before dropping the borrow and calling COM async methods.
-    {
+    let initial_fps = {
         let mut map = accounts.borrow_mut();
         let Some(entry) = map.get_mut(account_id) else {
             unsafe {
@@ -1161,10 +1204,13 @@ fn on_account_controller_created(
         *entry.controller.borrow_mut() = Some(ctrl);
         entry.webview = Some(webview.clone());
         entry.process_failed_token = if pf_ok { Some(pf_token) } else { None };
-    }
+        entry.nav_completed_token = if nav_ok { Some(nav_token) } else { None };
+        entry.target_fps.get()
+    };
 
     // Inject keep_alive.js BEFORE Navigate so visibility/rAF hooks are guaranteed active on document creation.
-    let js_w = to_wide(KEEP_ALIVE_SCRIPT);
+    let bootstrap_script = format!("window.__idlenavInitialFps = {initial_fps};\n{KEEP_ALIVE_SCRIPT}");
+    let js_w = to_wide(&bootstrap_script);
     let nav_wv = webview.clone();
     let nav_url = url.to_string();
     let nav_account_id = account_id.to_string();
@@ -1359,12 +1405,26 @@ fn add_single_extension_to_webview(
     }
 }
 
+fn apply_target_fps_script(webview: &ICoreWebView2, fps: u32) {
+    let script = format!("window.__idlenavSetTargetFps && window.__idlenavSetTargetFps({fps});");
+    let script_w = to_wide(&script);
+    let handler = ExecuteScriptCompletedHandler::create(Box::new(|_res, _json| Ok(())));
+    unsafe {
+        let _ = webview.ExecuteScript(PCWSTR(script_w.as_ptr()), &handler);
+    }
+}
+
 fn cleanup_account_entry(entry: AccountRuntimeEntry, main_hwnd: HWND) {
     entry.detached.store(false, Ordering::Release);
 
     if let (Some(wv), Some(token)) = (entry.webview.as_ref(), entry.process_failed_token) {
         unsafe {
             let _ = wv.remove_ProcessFailed(token);
+        }
+    }
+    if let (Some(wv), Some(token)) = (entry.webview.as_ref(), entry.nav_completed_token) {
+        unsafe {
+            let _ = wv.remove_NavigationCompleted(token);
         }
     }
 

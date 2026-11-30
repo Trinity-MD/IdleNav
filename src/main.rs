@@ -13,8 +13,11 @@ use config::{
     AppConfig, ExtensionConfig, LayoutMode,
 };
 use monitor::{ProcessMonitor, WebViewProcessSnapshot};
-use state::{AccountRuntime, AccountStatus, GlobalTelemetry, InspectorTab, UiAction};
-use std::collections::HashMap;
+use state::{
+    AccountRuntime, AccountStatus, GlobalTelemetry, InspectorTab, TelemetrySample, UiAction,
+    MAX_TELEMETRY_SAMPLES,
+};
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -110,6 +113,7 @@ struct AppState {
     webview: WebViewManager,
     latest_snapshot: WebViewProcessSnapshot,
     global_telemetry: GlobalTelemetry,
+    global_samples: VecDeque<TelemetrySample>,
     current_layout: AppLayout,
     last_gc_tick: Instant,
     last_auto_opt_by_acc: HashMap<String, Instant>,
@@ -149,6 +153,7 @@ impl AppState {
             webview,
             latest_snapshot: WebViewProcessSnapshot::default(),
             global_telemetry: GlobalTelemetry::default(),
+            global_samples: VecDeque::with_capacity(MAX_TELEMETRY_SAMPLES),
             current_layout: AppLayout {
                 sidebar_rect: Rect::default(),
                 center_rect: Rect::default(),
@@ -214,6 +219,43 @@ impl AppState {
             .map(|t| (t.account_id.clone(), t.webview_rect, t.is_top))
             .collect();
         self.webview.apply_layout(&webview_tiles);
+    }
+
+    fn sync_account_fps_policies(&mut self) {
+        let in_tray = self.tray.is_in_tray();
+        let focus_mode = self.config.layout_mode == LayoutMode::Focus;
+        let eco_mode = self.config.eco_mode;
+        let top_id = self
+            .current_layout
+            .tiles
+            .iter()
+            .find(|t| t.is_top)
+            .map(|t| t.account_id.clone());
+
+        for acc in &mut self.accounts {
+            if !acc.status.is_active() {
+                continue;
+            }
+            let is_selected = self.selected_id.as_deref() == Some(acc.config.id.as_str());
+            let is_top = top_id.as_deref() == Some(acc.config.id.as_str());
+
+            let fps = if in_tray {
+                3
+            } else if focus_mode && !acc.is_detached && !is_top {
+                3
+            } else if eco_mode {
+                if is_selected || acc.is_detached {
+                    20
+                } else {
+                    6
+                }
+            } else {
+                0
+            };
+
+            acc.target_fps = fps;
+            self.webview.set_account_target_fps(&acc.config.id, fps);
+        }
     }
 
     fn tile_rect_for(&self, account_id: &str) -> Rect {
@@ -448,6 +490,7 @@ impl AppState {
         if layout_changed {
             self.recompute_layout();
         }
+        self.sync_account_fps_policies();
         self.invalidate();
     }
 
@@ -458,6 +501,7 @@ impl AppState {
                 if self.config.layout_mode == LayoutMode::Focus {
                     self.recompute_layout();
                 }
+                self.sync_account_fps_policies();
                 self.invalidate();
             }
             UiAction::AddAccountDialog => {
@@ -599,6 +643,7 @@ impl AppState {
                     acc.is_detached = self.webview.is_detached(&id);
                 }
                 self.recompute_layout();
+                self.sync_account_fps_policies();
                 self.invalidate();
             }
             UiAction::FocusAccount(id) => {
@@ -610,12 +655,14 @@ impl AppState {
                 };
                 self.save_config();
                 self.recompute_layout();
+                self.sync_account_fps_policies();
                 self.invalidate();
             }
             UiAction::SetLayoutMode(mode) => {
                 self.config.layout_mode = mode;
                 self.save_config();
                 self.recompute_layout();
+                self.sync_account_fps_policies();
                 self.invalidate();
             }
             UiAction::ToggleSidebar => {
@@ -716,8 +763,15 @@ impl AppState {
                     }
                 }
             }
+            UiAction::ToggleEcoMode => {
+                self.config.eco_mode = !self.config.eco_mode;
+                self.save_config();
+                self.sync_account_fps_policies();
+                self.invalidate();
+            }
             UiAction::MinimizeToTray => {
                 self.tray.hide_to_tray();
+                self.sync_account_fps_policies();
             }
         }
     }
@@ -727,6 +781,14 @@ impl AppState {
         self.global_telemetry = self
             .monitor
             .update(&mut self.accounts, &self.latest_snapshot);
+        if self.global_samples.len() >= MAX_TELEMETRY_SAMPLES {
+            self.global_samples.pop_front();
+        }
+        self.global_samples.push_back(TelemetrySample {
+            ram_mb: self.global_telemetry.total_ram_mb,
+            cpu_pct: self.global_telemetry.total_cpu_pct,
+        });
+        self.sync_account_fps_policies();
 
         let active_count = self.accounts.iter().filter(|a| a.status.is_active()).count();
         self.tray
@@ -850,6 +912,7 @@ impl AppState {
                 self.config.layout_mode = LayoutMode::Focus;
                 self.save_config();
                 self.recompute_layout();
+                self.sync_account_fps_policies();
                 self.invalidate();
                 return true;
             }
@@ -939,7 +1002,9 @@ unsafe extern "system" fn main_wnd_proc(
                 state.config.layout_mode,
                 state.inspector_tab,
                 &state.global_telemetry,
+                &state.global_samples,
                 state.config.minimize_to_tray,
+                state.config.eco_mode,
             );
             LRESULT(0)
         }
@@ -993,6 +1058,7 @@ unsafe extern "system" fn main_wnd_proc(
         WM_SYSCOMMAND => {
             if (wparam.0 & 0xFFF0) as u32 == SC_MINIMIZE && state.config.minimize_to_tray {
                 state.tray.hide_to_tray();
+                state.sync_account_fps_policies();
                 LRESULT(0)
             } else {
                 DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -1001,6 +1067,7 @@ unsafe extern "system" fn main_wnd_proc(
         WM_CLOSE => {
             if state.config.minimize_to_tray_on_close && !state.force_exit {
                 state.tray.hide_to_tray();
+                state.sync_account_fps_policies();
             } else {
                 state.webview.close_all();
                 let _ = DestroyWindow(hwnd);
@@ -1009,7 +1076,10 @@ unsafe extern "system" fn main_wnd_proc(
         }
         WM_TRAY_ICON => {
             match state.tray.handle_tray_message(lparam) {
-                TrayCommand::Restore => state.invalidate(),
+                TrayCommand::Restore => {
+                    state.sync_account_fps_policies();
+                    state.invalidate();
+                }
                 TrayCommand::OptimizeGcAll => {
                     let ids: Vec<String> = state
                         .accounts

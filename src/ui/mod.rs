@@ -3,9 +3,11 @@ pub mod layout;
 
 use crate::config::LayoutMode;
 use crate::state::{
-    AccountRuntime, AccountStatus, GlobalTelemetry, InspectorTab, LoadedExtensionInfo, UiAction,
+    AccountRuntime, AccountStatus, GlobalTelemetry, InspectorTab, LoadedExtensionInfo,
+    TelemetrySample, UiAction,
 };
 use layout::{AppLayout, Rect, TileLayout};
+use std::collections::VecDeque;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
@@ -370,7 +372,9 @@ impl UiRenderer {
         layout_mode: LayoutMode,
         inspector_tab: InspectorTab,
         global: &GlobalTelemetry,
+        global_samples: &VecDeque<TelemetrySample>,
         tray_enabled: bool,
+        eco_mode: bool,
     ) {
         let mut client_rc = RECT::default();
         unsafe {
@@ -412,10 +416,12 @@ impl UiRenderer {
                 layout.inspector_rect,
                 layout_mode,
                 inspector_tab,
+                global,
+                global_samples,
             );
         }
         if !layout.status_bar_rect.is_empty() {
-            self.draw_status_bar(layout, layout_mode, global, tray_enabled);
+            self.draw_status_bar(layout, layout_mode, global, tray_enabled, eco_mode);
         }
 
         let end_res = unsafe { self.dc_target.EndDraw(None, None) };
@@ -784,6 +790,7 @@ impl UiRenderer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_inspector(
         &mut self,
         accounts: &[AccountRuntime],
@@ -791,6 +798,8 @@ impl UiRenderer {
         rect: Rect,
         layout_mode: LayoutMode,
         inspector_tab: InspectorTab,
+        global: &GlobalTelemetry,
+        global_samples: &VecDeque<TelemetrySample>,
     ) {
         self.fill_rect(rect, &self.brushes.panel_bg);
         self.draw_v_line(rect.x as f32 + 0.5, rect.y as f32, rect.bottom() as f32);
@@ -807,6 +816,9 @@ impl UiRenderer {
             false,
         );
 
+        let inner_x = rect.x + 10;
+        let inner_w = (rect.w - 20).max(0);
+
         let Some(acc) = selected_acc else {
             self.draw_text(
                 "Inspetor",
@@ -814,9 +826,17 @@ impl UiRenderer {
                 &self.formats.f13_semi,
                 &self.brushes.text_primary,
             );
+            self.draw_total_program_card(
+                accounts,
+                global,
+                global_samples,
+                inner_x,
+                rect.y + 44,
+                inner_w,
+            );
             self.draw_text(
-                "Selecione uma conta para visualizar telemetria, otimização e extensões.",
-                Rect::new(rect.x + 18, rect.y + 84, rect.w - 36, 60),
+                "Selecione uma conta para visualizar telemetria individual, otimização e extensões.",
+                Rect::new(rect.x + 18, rect.y + 168, rect.w - 36, 60),
                 &self.formats.f12_reg_center_wrap,
                 &self.brushes.text_muted,
             );
@@ -841,8 +861,6 @@ impl UiRenderer {
         );
 
         // 4 quick buttons
-        let inner_x = rect.x + 10;
-        let inner_w = (rect.w - 20).max(0);
         let q_y = rect.y + 50;
         let quick_items: [(&str, UiAction, bool, &str); 4] = [
             ("Início", UiAction::HomeAccount(id.clone()), false, "Ir para URL inicial"),
@@ -895,7 +913,16 @@ impl UiRenderer {
 
         match inspector_tab {
             InspectorTab::Overview => {
-                self.draw_inspector_overview(acc, inner_x, body_top, inner_w, body_bottom);
+                self.draw_inspector_overview(
+                    accounts,
+                    acc,
+                    global,
+                    global_samples,
+                    inner_x,
+                    body_top,
+                    inner_w,
+                    body_bottom,
+                );
             }
             InspectorTab::Extensions => {
                 self.draw_inspector_extensions(accounts, acc, inner_x, body_top, inner_w, body_bottom);
@@ -942,49 +969,145 @@ impl UiRenderer {
         self.draw_button_row(inner_x, b_y, inner_w, 26, 4, &bottom_items);
     }
 
+    fn draw_total_program_card(
+        &self,
+        accounts: &[AccountRuntime],
+        global: &GlobalTelemetry,
+        global_samples: &VecDeque<TelemetrySample>,
+        x: i32,
+        y: i32,
+        w: i32,
+    ) -> i32 {
+        let card_h = 112;
+        let card = Rect::new(x, y, w, card_h);
+        self.fill_rounded(card, 6.0, &self.brushes.card_bg);
+        self.stroke_rounded(card, 6.0, &self.brushes.border, 1.0);
+
+        let total_ram_str = crate::monitor::format_memory_mb(global.total_ram_mb);
+        self.draw_text(
+            "Consumo Total (IdleNav)",
+            Rect::new(x + 8, y + 5, w / 2 + 12, 16),
+            &self.formats.f11_semi,
+            &self.brushes.text_primary,
+        );
+        self.draw_text(
+            &format!("{total_ram_str} · {:.1}%", global.total_cpu_pct),
+            Rect::new(x + w / 2, y + 5, w / 2 - 8, 16),
+            &self.formats.f11_reg_right,
+            &self.brushes.indigo,
+        );
+
+        let tabs_ram_mb: f32 = accounts
+            .iter()
+            .filter(|a| a.status.is_active())
+            .map(|a| a.ram_ws_mb)
+            .sum();
+        let active_tabs = accounts.iter().filter(|a| a.status.is_active()).count();
+        let tabs_ram_str = crate::monitor::format_memory_mb(tabs_ram_mb);
+
+        let line1 = format!(
+            "App {:.0} MB · GPU {:.0} MB · Outros {:.0} MB",
+            global.app_shell_mb, global.gpu_mb, global.shared_webview_mb
+        );
+        let line2 = format!(
+            "Abas ({active_tabs}): {tabs_ram_str} · {} processos",
+            global.process_count
+        );
+        self.draw_text(
+            &line1,
+            Rect::new(x + 8, y + 22, w - 16, 15),
+            &self.formats.f11_reg,
+            &self.brushes.text_secondary,
+        );
+        self.draw_text(
+            &line2,
+            Rect::new(x + 8, y + 36, w - 16, 15),
+            &self.formats.f11_reg,
+            &self.brushes.text_muted,
+        );
+
+        let half_w = ((w - 20) / 2).max(24);
+        let spark_y = y + 55;
+        let spark_h = 50;
+        let total_ram_vals: Vec<f32> = global_samples.iter().map(|s| s.ram_mb).collect();
+        let total_cpu_vals: Vec<f32> = global_samples.iter().map(|s| s.cpu_pct).collect();
+
+        self.draw_sparkline_card(
+            Rect::new(x + 6, spark_y, half_w, spark_h),
+            "Total RAM",
+            &total_ram_str,
+            &total_ram_vals,
+            1024.0,
+            &self.brushes.blue,
+            &self.brushes.blue_fill,
+        );
+        self.draw_sparkline_card(
+            Rect::new(x + 14 + half_w, spark_y, half_w, spark_h),
+            "Total CPU",
+            &format!("{:.1}%", global.total_cpu_pct),
+            &total_cpu_vals,
+            40.0,
+            &self.brushes.amber,
+            &self.brushes.indigo_soft,
+        );
+
+        card_h
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn draw_inspector_overview(
         &mut self,
+        accounts: &[AccountRuntime],
         acc: &AccountRuntime,
+        global: &GlobalTelemetry,
+        global_samples: &VecDeque<TelemetrySample>,
         x: i32,
         mut y: i32,
         w: i32,
         bottom: i32,
     ) {
+        let total_h = self.draw_total_program_card(accounts, global, global_samples, x, y, w);
+        y += total_h + 8;
+
         self.draw_text(
-            "Consumo na última hora",
+            &format!("Esta conta ({})", acc.config.name),
             Rect::new(x, y, w, 16),
             &self.formats.f11_semi,
             &self.brushes.text_secondary,
         );
-        y += 20;
+        y += 18;
 
-        // RAM Sparkline card
-        let ram_card = Rect::new(x, y, w, 64);
+        // Compact RAM & CPU Sparkline cards for the selected account
+        let ram_card = Rect::new(x, y, w, 50);
         let ram_vals: Vec<f32> = acc.samples.iter().map(|s| s.ram_mb).collect();
         self.draw_sparkline_card(
             ram_card,
-            "Memória",
-            &format!("{:.0} MB", acc.ram_ws_mb),
+            "Memória da aba",
+            &crate::monitor::format_memory_mb(acc.ram_ws_mb),
             &ram_vals,
             600.0,
             &self.brushes.blue,
             &self.brushes.blue_fill,
         );
-        y += 70;
+        y += 54;
 
-        // CPU Sparkline card
-        let cpu_card = Rect::new(x, y, w, 64);
+        let cpu_card = Rect::new(x, y, w, 50);
         let cpu_vals: Vec<f32> = acc.samples.iter().map(|s| s.cpu_pct).collect();
+        let fps_label = if acc.target_fps == 0 {
+            "CPU · 60 FPS".to_string()
+        } else {
+            format!("CPU · {} FPS", acc.target_fps)
+        };
         self.draw_sparkline_card(
             cpu_card,
-            "CPU",
+            &fps_label,
             &format!("{:.1}%", acc.cpu_pct),
             &cpu_vals,
             25.0,
             &self.brushes.green,
             &self.brushes.green_fill,
         );
-        y += 74;
+        y += 58;
 
         // Optimize section
         self.draw_text(
@@ -1233,6 +1356,7 @@ impl UiRenderer {
         layout_mode: LayoutMode,
         global: &GlobalTelemetry,
         tray_enabled: bool,
+        eco_mode: bool,
     ) {
         let rect = layout.status_bar_rect;
         self.fill_rect(rect, &self.brushes.panel_bg);
@@ -1242,31 +1366,39 @@ impl UiRenderer {
         let by = rect.y + 4;
         let bh = (rect.h - 8).max(16);
 
+        let eco_label = if eco_mode { "Eco: ON" } else { "Eco: OFF" };
         let mut left_btns: Vec<(&str, i32, UiAction, bool, &str)> = vec![
             (
                 "Grade",
-                54,
+                50,
                 UiAction::SetLayoutMode(LayoutMode::Grid),
                 layout_mode == LayoutMode::Grid,
                 "Layout em grade",
             ),
             (
                 "Foco",
-                48,
+                46,
                 UiAction::SetLayoutMode(LayoutMode::Focus),
                 layout_mode == LayoutMode::Focus,
                 "Layout em foco",
             ),
             (
                 "Colunas",
-                62,
+                58,
                 UiAction::SetLayoutMode(LayoutMode::Columns),
                 layout_mode == LayoutMode::Columns,
                 "Layout em colunas",
             ),
             (
+                eco_label,
+                60,
+                UiAction::ToggleEcoMode,
+                eco_mode,
+                "Reduz FPS das abas secundárias e minimizadas sem pausar o jogo",
+            ),
+            (
                 "Bandeja",
-                62,
+                58,
                 UiAction::MinimizeToTray,
                 tray_enabled,
                 "Minimizar para a bandeja",

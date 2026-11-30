@@ -106,6 +106,10 @@ impl Default for ExtensionConfig {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -118,6 +122,8 @@ pub struct AppConfig {
     pub minimize_to_tray_on_close: bool,
     pub periodic_gc_enabled: bool,
     pub periodic_gc_interval_secs: u64,
+    #[serde(default = "default_true")]
+    pub eco_mode: bool,
 }
 
 impl Default for AppConfig {
@@ -132,6 +138,7 @@ impl Default for AppConfig {
             minimize_to_tray_on_close: false,
             periodic_gc_enabled: true,
             periodic_gc_interval_secs: DEFAULT_PERIODIC_GC_INTERVAL_SECS,
+            eco_mode: true,
         }
     }
 }
@@ -316,6 +323,7 @@ mod tests {
     #[test]
     fn app_config_json_round_trip() {
         let mut cfg = AppConfig::default();
+        assert!(cfg.eco_mode);
         cfg.accounts
             .push(AccountConfig::new("Jack", "https://blockidle.io", "Principal"));
         cfg.extensions.push(ExtensionConfig {
@@ -329,6 +337,11 @@ mod tests {
         let decoded: AppConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(cfg, decoded);
         assert!(!decoded.accounts[0].auto_optimize_enabled);
+        assert!(decoded.eco_mode);
+
+        // Existing config JSON without `eco_mode` field defaults `eco_mode` to true.
+        let legacy: AppConfig = serde_json::from_str(r#"{"accounts":[]}"#).unwrap();
+        assert!(legacy.eco_mode);
     }
 
     #[test]

@@ -84,6 +84,8 @@ struct ProcMetrics {
 pub struct ProcessMonitor {
     prev_cpu: HashMap<u32, (u64, Instant)>,
     logical_cpus: f64,
+    last_tree_scan: Option<Instant>,
+    cached_descendants: Vec<u32>,
 }
 
 impl Default for ProcessMonitor {
@@ -108,6 +110,8 @@ impl ProcessMonitor {
         Self {
             prev_cpu: HashMap::new(),
             logical_cpus,
+            last_tree_scan: None,
+            cached_descendants: Vec::new(),
         }
     }
 
@@ -140,7 +144,14 @@ impl ProcessMonitor {
             merge_proc_kind(&mut kind_by_pid, renderer_pid, WebViewProcKind::Renderer);
         }
         if let Some(browser_pid) = snapshot.browser_pid {
-            for desc_pid in discover_descendant_pids(browser_pid) {
+            let needs_scan = self
+                .last_tree_scan
+                .map_or(true, |t| now.saturating_duration_since(t).as_secs() >= 5);
+            if needs_scan {
+                self.cached_descendants = discover_descendant_pids(browser_pid);
+                self.last_tree_scan = Some(now);
+            }
+            for &desc_pid in &self.cached_descendants {
                 merge_proc_kind(&mut kind_by_pid, desc_pid, WebViewProcKind::Other);
             }
         }

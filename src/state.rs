@@ -63,6 +63,7 @@ pub struct AccountRuntime {
     pub samples: VecDeque<TelemetrySample>,
     pub history: VecDeque<HistoryEntry>,
     pub is_detached: bool,
+    pub target_fps: u32,
     pub loaded_extensions: Vec<LoadedExtensionInfo>,
 }
 
@@ -80,6 +81,7 @@ impl AccountRuntime {
             samples: VecDeque::with_capacity(MAX_TELEMETRY_SAMPLES),
             history: VecDeque::with_capacity(MAX_HISTORY_ENTRIES),
             is_detached: false,
+            target_fps: 20,
             loaded_extensions: Vec::new(),
         }
     }
@@ -142,11 +144,9 @@ impl AccountRuntime {
 pub struct GlobalTelemetry {
     pub app_shell_mb: f32,
     pub gpu_mb: f32,
-    #[allow(dead_code)]
     pub shared_webview_mb: f32,
     pub total_ram_mb: f32,
     pub total_cpu_pct: f32,
-    #[allow(dead_code)]
     pub process_count: usize,
 }
 
@@ -187,5 +187,6 @@ pub enum UiAction {
         url: String,
         title: String,
     },
+    ToggleEcoMode,
     MinimizeToTray,
 }
