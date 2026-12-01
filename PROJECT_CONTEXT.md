@@ -9,7 +9,7 @@
 O repositório contém dois componentes integrados voltados para rodar múltiplas contas de jogos browser idle/3D WebGL (especialmente `https://blockidle.io`) no Windows com consumo mínimo de RAM, CPU e GPU:
 
 1. **IdleNav (`src/`, `Cargo.toml`)** — Navegador multi-conta nativo para Windows escrito em **Rust** (`Win32` + `Direct2D` + `DirectWrite` + **Microsoft Edge WebView2**), sem Electron/Tauri. Mantém múltiplas contas isoladas em um único `ICoreWebView2Environment` rodando 100% ativas em segundo plano com controle granular de FPS, escala 3D (`144p`..`1080p`/Nativo), congelamento de frame WebGL (*Static Frame*), mudo e telemetria real por processo.
-2. **Extensão Companion BlockIdle (`extensions/blockidle-estado-extensao/`)** — Extensão MV3 carregada dentro do WebView2 do IdleNav (com cópia implantada em `D:\Programas\blockidle-estado-extensao\`). Versão atual **`v2.0.1`** (`v2/`), 100% passiva/somente leitura (`/api/estado`), oferecendo painel lateral retrátil no estilo do Inspetor do IdleNav com **Métricas em tempo real**, **Calculadora Recursiva de Craft (971 receitas)**, **Mini-HUD flutuante** e **cópia de JSON**. A versão original (`v1`) está preservada em `old/v1/`.
+2. **Extensão Companion BlockIdle (`extensions/blockidle-estado-extensao/`)** — Extensão MV3 carregada dentro do WebView2 do IdleNav (com cópia implantada em `D:\Programas\blockidle-estado-extensao\`). Versão atual **`v2.1.0`** (`v2/`), 100% passiva/somente leitura (`/api/estado`). Quando executada dentro do IdleNav (`window.chrome.webview.postMessage`), atua exclusivamente como **ponte sem overlay sobre o jogo**, alimentando o **painel nativo acoplado à coluna lateral direita do IdleNav** (`src/blockidle_panel.html`) com **Métricas em tempo real**, **Calculadora Recursiva de Craft (971 receitas)** e **cópia de JSON**. A versão original (`v1`) está preservada em `old/v1/`.
 
 ---
 
@@ -26,6 +26,7 @@ O repositório contém dois componentes integrados voltados para rodar múltipla
 | `31f552d` | **Rodada de otimização pós-análise do `blockidle.exe` oficial:** desabilitação opcional de features OOUI do Edge (`msWebOOUI,msPdfOOUI,msSmartScreenProtection`), `preserveDrawingBuffer` condicional apenas quando Static Frame está ativo, `static_sleep_hud` forçando `1 FPS` na camada de HUD durante Static Frame e redução de Working Set via `K32EmptyWorkingSet` (manual e automático). |
 | `37eac02` | **Extensão BlockIdle v2 (`v2.0.0`):** arquivamento da `v1` em `old/v1/`, criação do painel lateral retrátil dividido (`Métricas` + `Craft`), tracker de sessão por `estado.id`, agregador multi-origem de estoque e calculadora recursiva até o item base. |
 | `baa0be5` | **Fix Extensão `v2.0.1` (100% do catálogo — 971 receitas):** corrigido bug de resolução de `import('/js/...')` em `world: "MAIN"` MV3; criado carregamento duplo compatível com CSP (`catalog_fallback.js` em 0ms + `import(new URL('/js/...', origin).href)` ao vivo); adicionadas receitas de Armaduras de Forja, Minions Tiers I–XI, Bolsas, Sacos e contagem de Ouro (Carteira + Banco). |
+| Atual (`v2.1.0`) | **Painel BlockIdle dockado nativamente no IdleNav (zero overlay no jogo):** painel de Métricas & Craft movido para `src/blockidle_panel.html` via WebView2 dedicado (`https://idlenav.local/panel.html`, perfil `idlenav_panel`) compartilhando a coluna lateral direita com o Inspetor (`50/50` ou `100%`, toggle `BlockIdle` / `Ctrl+M`), alimentado via `WebMessage` (`bi_estado` / `bi_catalog`) pela extensão `v2.1.0` sem desenhar nada sobre a janela do jogo. |
 
 ---
 
@@ -50,16 +51,17 @@ O repositório contém dois componentes integrados voltados para rodar múltipla
 | `src/keep_alive.js` | Script injetado via `AddScriptToExecuteOnDocumentCreated` em todo documento antes dos scripts da página. Spoofa visibilidade/foco, intercepta `requestAnimationFrame`/`cancelAnimationFrame` para pacing de FPS + watchdog, intercepta `HTMLCanvasElement.prototype.getContext` para escala de qualidade 3D (`devicePixelRatio` + `imageRendering`) e freeze de draw calls no modo Static Frame, e intercepta `AudioContext` para suspender áudio quando mutado. |
 | `src/monitor.rs` | `ProcessMonitor`: snapshot de processos filhos WebView2, mapeamento `FrameId` → Renderer PID → `AccountRuntime`, cálculo de RAM (Working Set / Private MB), % de CPU (`compute_cpu_percent`), telemetria agregada em `GlobalTelemetry` e `trim_working_sets` via `K32EmptyWorkingSet`. |
 | `src/tray.rs` | `TrayManager`, `TrayCommand`, criação de ícone (`create_app_icon`) e minimização/restauração da bandeja sem `SW_MINIMIZE`/`SW_HIDE`. |
-| `src/ui/layout.rs` | Cálculo geométrico puro de layout (`compute_layout`, `AppLayout`, `TileLayout`, `Rect`) com constantes `SIDEBAR_WIDTH = 228`, `INSPECTOR_WIDTH = 292`, `TOP_BAR_HEIGHT = 38`, `STATUS_BAR_HEIGHT = 26`, `TILE_HEADER_HEIGHT = 28`, `TILE_GAP = 4`, suportando `Grid`, `Focus` e `Columns`. |
-| `src/ui/mod.rs` | `UiRenderer` e `HitZone`: toda a renderização Direct2D + DirectWrite da barra superior, sidebar esquerda, cabeçalhos dos tiles, inspetor direito (abas `Conta`, `Desempenho`, `Extensões`) e barra de status. |
+| `src/ui/layout.rs` | Cálculo geométrico puro de layout (`compute_layout`, `AppLayout`, `TileLayout`, `Rect`) com constantes `SIDEBAR_WIDTH = 228`, `INSPECTOR_WIDTH = 340`, `TOP_BAR_HEIGHT = 38`, `STATUS_BAR_HEIGHT = 26`, `TILE_HEADER_HEIGHT = 28`, `TILE_GAP = 4`, suportando `Grid`, `Focus`, `Columns` e divisão `50/50` ou `100%` da coluna direita entre `inspector_rect` e `game_panel_rect`. |
+| `src/ui/mod.rs` | `UiRenderer` e `HitZone`: toda a renderização Direct2D + DirectWrite da barra superior (incluindo botão `BlockIdle`), sidebar esquerda, cabeçalhos dos tiles, inspetor direito (abas `Conta`, `Desempenho`, `Extensões`) e barra de status. |
 | `src/ui/dialogs.rs` | Diálogos Win32 nativos para criar/editar conta (`show_account_dialog`), selecionar pasta de extensão (`pick_extension_folder`) e caixas de erro (`show_error_box`). |
+| `src/blockidle_panel.html` | HTML/CSS/JS dedicado do painel acoplado **BlockIdle (Métricas & Craft)** servido via `https://idlenav.local/panel.html` com `/catalog_fallback.js`, persistência em `localStorage` e escuta de mensagens `select_account` / `estado` / `catalog` enviadas pelo IdleNav. |
 
 ### Extensão BlockIdle (`extensions/blockidle-estado-extensao/`)
 | Arquivo | Função |
 |---|---|
-| `v2/manifest.json` | Manifesto MV3 (`v2.0.1`), `matches: ["https://blockidle.io/*"]`, `run_at: "document_start"`, `world: "MAIN"`, carregando `["catalog_fallback.js", "content.js"]`. |
+| `v2/manifest.json` | Manifesto MV3 (`v2.1.0`), `matches: ["https://blockidle.io/*"]`, `run_at: "document_start"`, `world: "MAIN"`, carregando `["catalog_fallback.js", "content.js"]`. |
 | `v2/catalog_fallback.js` | Snapshot pré-gerado (~237 KB) com **971 receitas** e **1.705 nomes** em `window.__biExtStaticCatalog` para inicialização em `0ms` compatível com CSP. |
-| `v2/content.js` | Script principal (~77 KB): interceptação passiva de `window.fetch` em `/api/estado`, construção/mesclagem do catálogo ao vivo, tracker de sessão por conta, agregador de estoque multi-origem, solver recursivo `solveCraftTree` + `computeMaxCraftable`, e UI lateral retrátil + Mini-HUD. |
+| `v2/content.js` | Script principal (~78 KB): interceptação passiva de `window.fetch` em `/api/estado`. Dentro do IdleNav (`isIdleNavHost`), envia `bi_estado` e `bi_catalog` via `window.chrome.webview.postMessage` **sem criar nenhum overlay sobre o jogo**; fora do IdleNav (Chrome/Edge standalone), mantém o painel retrátil + Mini-HUD. |
 | `v2/README.md` | Documentação específica da extensão `v2.0.1`. |
 | `old/v1/*` | Cópia intacta da versão 1 original (botão flutuante simples de copiar estado). **Não remover.** |
 
@@ -108,21 +110,21 @@ Valores configurados em `AppConfig::apply_profile()` (`src/config.rs`):
 - **Otimização / GC:** **GC Leve** executa `HeapProfiler.collectGarbage` via DevTools Protocol sem recarregar a aba. **Otimizar (Recriar WebView)** reinicia o controller da aba; `auto_optimize_enabled` permanece **`false` por padrão** para nunca derrubar login/farm durante idle.
 
 ### 4.5 Atalhos e UI Nativa
-- `Ctrl+N`: nova conta · `Ctrl+G`: alternar Grade/Foco · `Ctrl+B`: toggle Sidebar · `Ctrl+I`: toggle Inspetor · `Alt+1..9`: focar conta 1..9 · `Ctrl+Q`: sair.
-- Layouts: `Grid`, `Focus` e `Columns`. Inspetor dividido em 3 abas: `Conta`, `Desempenho` e `Extensões`.
+- `Ctrl+N`: nova conta · `Ctrl+G`: alternar Grade/Foco · `Ctrl+B`: toggle Sidebar · `Ctrl+I`: toggle Inspetor · `Ctrl+M`: toggle Painel BlockIdle · `Alt+1..9`: focar conta 1..9 · `Ctrl+Q`: sair.
+- Layouts: `Grid`, `Focus` e `Columns`. Coluna lateral direita (`340px`) exibe `Inspetor` (`Conta`, `Desempenho`, `Extensões`) e `BlockIdle` empilhados `50/50` quando ambos estão ativos, ou `100%` quando apenas um está visível.
 
 ---
 
-## 5. Arquitetura Detalhada da Extensão BlockIdle (`v2.0.1`)
+## 5. Arquitetura Detalhada da Extensão BlockIdle (`v2.1.0`) & Painel Acoplado
 
 ### 5.1 Princípio Fundamental
 - **100% Leitura Passiva:** apenas observa respostas de `window.fetch` cujo URL contenha `/api/estado` (sem polling extra, sem automatizar cliques ou ações no servidor).
 
-### 5.2 Painel Lateral e Controles
-- **Layout:** painel retrátil à direita (`360px`, z-index `999990`) com seções **Métricas** e **Craft** empilhadas em `50/50` (ou ocupando `100%` da altura se uma delas for ocultada pelos botões `📊 Métricas` / `⚒️ Craft`). Ao recolher (`»`), exibe pílula discreta no canto inferior direito.
+### 5.2 Painel Lateral Nativo (`src/blockidle_panel.html`) + Modo Ponte
+- **Acoplamento fora do jogo:** no IdleNav, a extensão (`isIdleNavHost`) não cria nenhum elemento DOM na viewport do jogo; ela envia `{ type: "bi_estado", raw }` e `{ type: "bi_catalog", ... }` via `window.chrome.webview.postMessage` para o host Rust (`WebViewManager`), que encaminha para o WebView2 dedicado do painel lateral (`https://idlenav.local/panel.html`, perfil `idlenav_panel` via `SetVirtualHostNameToFolderMapping`).
+- **Acompanhamento de conta:** ao trocar a conta selecionada/focada no IdleNav (`select_account`), o painel muda instantaneamente para os dados e sessão daquela conta. Dentro do próprio painel, as seções **Métricas** e **Craft** dividem `50/50` (ou `100%` quando ocultadas pelos botões `📊 Métricas` / `⚒️ Craft`), e `»` fecha o painel via `bi_panel_close`.
 - **Modo `AoVivo` vs `SobDem`:** em `SobDem` (`💤`), guarda o último estado sem re-renderizar até clicar em `↻ Atualizar*`.
-- **Mini-HUD (`🎯 HUD`):** barra flutuante arrastável com progresso do objetivo atual e o item base mais crítico faltante.
-- **Cópia JSON (`📋 JSON`):** clique normal filtra apenas `CAMPOS_UTEIS`; `Shift+Clique` copia o JSON bruto completo.
+- **Cópia JSON (`📋 JSON`):** clique normal filtra apenas `CAMPOS_UTEIS`; `Shift+Clique` copia o JSON bruto completo. Em navegadores comuns fora do IdleNav, a extensão continua renderizando o painel retrátil + Mini-HUD standalone.
 
 ### 5.3 Métricas em Tempo Real (`state.id`)
 - Sessão persistida em `localStorage` por `estado.id` (`bi_v2_sessao_<id>`), com seletor `Sessão Atual` vs `Última Hora` (buffer circular de até 360 amostras a cada ~10s) e botão `↻ Resetar`.

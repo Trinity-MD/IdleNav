@@ -220,6 +220,8 @@ struct AppState {
     last_gc_tick: Instant,
     last_trim_tick: Instant,
     last_auto_opt_by_acc: HashMap<String, Instant>,
+    account_last_estado: HashMap<String, String>,
+    latest_live_catalog: Option<serde_json::Value>,
     force_exit: bool,
     mouse_tracked: bool,
     startup_accounts_started: bool,
@@ -266,12 +268,15 @@ impl AppState {
                 sidebar_rect: Rect::default(),
                 center_rect: Rect::default(),
                 inspector_rect: Rect::default(),
+                game_panel_rect: Rect::default(),
                 status_bar_rect: Rect::default(),
                 tiles: Vec::new(),
             },
             last_gc_tick: Instant::now(),
             last_trim_tick: Instant::now(),
             last_auto_opt_by_acc: HashMap::new(),
+            account_last_estado: HashMap::new(),
+            latest_live_catalog: None,
             force_exit: false,
             mouse_tracked: false,
             startup_accounts_started: false,
@@ -311,13 +316,18 @@ impl AppState {
         let ch = (rc.bottom - rc.top).max(1);
         let visible_ids = self.visible_attached_account_ids();
 
-        let (eff_sidebar, eff_inspector) = if self.config.ui_auto_mode {
+        let (eff_sidebar, eff_inspector, eff_game_panel) = if self.config.ui_auto_mode {
             (
                 self.config.sidebar_visible && cw >= 880,
                 self.config.inspector_visible && cw >= 1020,
+                self.config.game_panel_visible && cw >= 1020,
             )
         } else {
-            (self.config.sidebar_visible, self.config.inspector_visible)
+            (
+                self.config.sidebar_visible,
+                self.config.inspector_visible,
+                self.config.game_panel_visible,
+            )
         };
 
         self.current_layout = compute_layout(
@@ -325,6 +335,7 @@ impl AppState {
             ch,
             eff_sidebar,
             eff_inspector,
+            eff_game_panel,
             self.config.layout_mode,
             &visible_ids,
             self.selected_id.as_deref(),
@@ -337,6 +348,40 @@ impl AppState {
             .map(|t| (t.account_id.clone(), t.webview_rect, t.is_top))
             .collect();
         self.webview.apply_layout(&webview_tiles);
+
+        let panel_visible = eff_game_panel && !self.tray.is_in_tray();
+        self.webview
+            .sync_game_panel(self.current_layout.game_panel_rect, panel_visible);
+    }
+
+    fn account_name_by_id(&self, account_id: &str) -> String {
+        self.accounts
+            .iter()
+            .find(|a| a.config.id == account_id)
+            .map(|a| a.config.name.clone())
+            .unwrap_or_else(|| "Conta".to_string())
+    }
+
+    fn push_selected_account_to_panel(&self) {
+        let Some(acc_id) = self.selected_id.as_deref() else {
+            let msg = serde_json::json!({
+                "type": "select_account",
+                "accountId": serde_json::Value::Null,
+                "accountName": "BlockIdle",
+                "raw": serde_json::Value::Null,
+            });
+            self.webview.post_game_panel_message(&msg.to_string());
+            return;
+        };
+        let acc_name = self.account_name_by_id(acc_id);
+        let raw = self.account_last_estado.get(acc_id).cloned();
+        let msg = serde_json::json!({
+            "type": "select_account",
+            "accountId": acc_id,
+            "accountName": acc_name,
+            "raw": raw,
+        });
+        self.webview.post_game_panel_message(&msg.to_string());
     }
 
     fn sync_account_perf_policies(&mut self) {
@@ -670,7 +715,8 @@ impl AppState {
                     layout_changed = true;
                 }
                 WebViewEvent::AccountFocused { account_id } => {
-                    if self.selected_id.as_deref() != Some(account_id.as_str()) {
+                    let changed_sel = self.selected_id.as_deref() != Some(account_id.as_str());
+                    if changed_sel {
                         self.selected_id = Some(account_id.clone());
                         if self.config.layout_mode == LayoutMode::Focus {
                             layout_changed = true;
@@ -678,11 +724,77 @@ impl AppState {
                     }
                     self.focused_webview_id = Some(account_id);
                     self.inspector_tab = InspectorTab::Account;
+                    if changed_sel {
+                        self.push_selected_account_to_panel();
+                    }
                 }
                 WebViewEvent::AccountLostFocus { account_id } => {
                     if self.focused_webview_id.as_deref() == Some(account_id.as_str()) {
                         self.focused_webview_id = None;
                     }
+                }
+                WebViewEvent::AccountWebMessage {
+                    account_id,
+                    payload,
+                } => {
+                    if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&payload) {
+                        let msg_type = val
+                            .get("type")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        if msg_type == "bi_estado" {
+                            if let Some(raw) = val
+                                .get("raw")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.to_string())
+                            {
+                                self.account_last_estado
+                                    .insert(account_id.clone(), raw.clone());
+                                let acc_name = self.account_name_by_id(&account_id);
+                                let msg = serde_json::json!({
+                                    "type": "estado",
+                                    "accountId": account_id,
+                                    "accountName": acc_name,
+                                    "raw": raw,
+                                });
+                                self.webview.post_game_panel_message(&msg.to_string());
+                            }
+                        } else if msg_type == "bi_catalog" {
+                            if let Some(obj) = val.as_object_mut() {
+                                obj.insert(
+                                    "type".to_string(),
+                                    serde_json::Value::String("catalog".to_string()),
+                                );
+                            }
+                            self.latest_live_catalog = Some(val.clone());
+                            self.webview.post_game_panel_message(&val.to_string());
+                        }
+                    }
+                }
+                WebViewEvent::GamePanelReady => {
+                    if let Some(cat_msg) = &self.latest_live_catalog {
+                        self.webview.post_game_panel_message(&cat_msg.to_string());
+                    }
+                    let cached_entries: Vec<(String, String)> = self
+                        .account_last_estado
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect();
+                    for (acc_id, raw) in cached_entries {
+                        let acc_name = self.account_name_by_id(&acc_id);
+                        let msg = serde_json::json!({
+                            "type": "estado",
+                            "accountId": acc_id,
+                            "accountName": acc_name,
+                            "raw": raw,
+                        });
+                        self.webview.post_game_panel_message(&msg.to_string());
+                    }
+                    self.push_selected_account_to_panel();
+                }
+                WebViewEvent::GamePanelCloseRequested => {
+                    self.dispatch_action(UiAction::ToggleGamePanel);
                 }
                 WebViewEvent::ProcessSnapshot(snapshot) => {
                     if !self.logged_first_snapshot && !snapshot.account_frame_ids.is_empty() {
@@ -716,6 +828,7 @@ impl AppState {
                     self.recompute_layout();
                 }
                 self.sync_account_perf_policies();
+                self.push_selected_account_to_panel();
                 self.invalidate();
             }
             UiAction::AddAccountDialog => {
@@ -732,6 +845,7 @@ impl AppState {
                     self.accounts.push(rt);
                     self.selected_id = Some(id.clone());
                     self.save_config();
+                    self.push_selected_account_to_panel();
 
                     if should_start {
                         self.start_account_by_id(&id);
@@ -779,9 +893,11 @@ impl AppState {
             }
             UiAction::DeleteAccount(id) => {
                 self.webview.stop_account(&id);
+                self.account_last_estado.remove(&id);
                 self.accounts.retain(|a| a.config.id != id);
                 if self.selected_id.as_deref() == Some(&id) {
                     self.selected_id = self.accounts.first().map(|a| a.config.id.clone());
+                    self.push_selected_account_to_panel();
                 }
                 self.save_config();
                 self.recompute_layout();
@@ -871,6 +987,7 @@ impl AppState {
                 self.save_config();
                 self.recompute_layout();
                 self.sync_account_perf_policies();
+                self.push_selected_account_to_panel();
                 self.invalidate();
             }
             UiAction::SetLayoutMode(mode) => {
@@ -888,6 +1005,12 @@ impl AppState {
             }
             UiAction::ToggleInspector => {
                 self.config.inspector_visible = !self.config.inspector_visible;
+                self.save_config();
+                self.recompute_layout();
+                self.invalidate();
+            }
+            UiAction::ToggleGamePanel => {
+                self.config.game_panel_visible = !self.config.game_panel_visible;
                 self.save_config();
                 self.recompute_layout();
                 self.invalidate();
@@ -1288,6 +1411,7 @@ impl AppState {
             }
             UiAction::MinimizeToTray => {
                 self.tray.hide_to_tray();
+                self.recompute_layout();
                 self.sync_account_perf_policies();
             }
         }
@@ -1437,6 +1561,7 @@ impl AppState {
                 self.save_config();
                 self.recompute_layout();
                 self.sync_account_perf_policies();
+                self.push_selected_account_to_panel();
                 self.invalidate();
                 return true;
             }
@@ -1459,6 +1584,10 @@ impl AppState {
                 }
                 b'I' => {
                     self.dispatch_action(UiAction::ToggleInspector);
+                    return true;
+                }
+                b'M' => {
+                    self.dispatch_action(UiAction::ToggleGamePanel);
                     return true;
                 }
                 b'N' => {
@@ -1592,6 +1721,7 @@ unsafe extern "system" fn main_wnd_proc(
             let (x, y) = lparam_point(lparam);
             if let Some(UiAction::SelectAccount(id)) = state.ui.hit_test(x, y) {
                 state.selected_id = Some(id.clone());
+                state.push_selected_account_to_panel();
                 state.invalidate();
                 state.show_account_context_menu(&id, x, y);
             }
@@ -1607,6 +1737,7 @@ unsafe extern "system" fn main_wnd_proc(
         WM_SYSCOMMAND => {
             if (wparam.0 & 0xFFF0) as u32 == SC_MINIMIZE && state.config.minimize_to_tray {
                 state.tray.hide_to_tray();
+                state.recompute_layout();
                 state.sync_account_perf_policies();
                 LRESULT(0)
             } else {
@@ -1616,6 +1747,7 @@ unsafe extern "system" fn main_wnd_proc(
         WM_CLOSE => {
             if state.config.minimize_to_tray_on_close && !state.force_exit {
                 state.tray.hide_to_tray();
+                state.recompute_layout();
                 state.sync_account_perf_policies();
             } else {
                 state.webview.close_all();
@@ -1626,6 +1758,7 @@ unsafe extern "system" fn main_wnd_proc(
         WM_TRAY_ICON => {
             match state.tray.handle_tray_message(lparam) {
                 TrayCommand::Restore => {
+                    state.recompute_layout();
                     state.sync_account_perf_policies();
                     state.invalidate();
                 }

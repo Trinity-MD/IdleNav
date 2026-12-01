@@ -1,0 +1,1407 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BlockIdle - Painel Lateral</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: #12151E;
+      color: #F1F5F9;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      font-size: 11px;
+      line-height: 1.35;
+    }
+    #bi-hud-panel {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      background: #12151E;
+    }
+    .bi-top-bar {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 6px 8px;
+      background: #0D0F14;
+      border-bottom: 1px solid #262D42;
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+    .bi-brand {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-weight: 700;
+      font-size: 12px;
+      margin-right: auto;
+      color: #F8FAFC;
+      min-width: 0;
+      max-width: 120px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .bi-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #22C55E;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+    .bi-dot.pending { background: #F59E0B; }
+    .bi-dot.wait { background: #64748B; }
+    .bi-chip {
+      background: #191D2A;
+      border: 1px solid #262D42;
+      color: #94A3B8;
+      border-radius: 5px;
+      padding: 3px 6px;
+      font-size: 10.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.12s ease;
+    }
+    .bi-chip:hover { border-color: #6366F1; color: #F8FAFC; background: #22283A; }
+    .bi-chip.active { background: rgba(99, 102, 241, 0.22); border-color: #6366F1; color: #E0E7FF; }
+    .bi-chip.warn { border-color: #F59E0B; color: #FCD34D; background: rgba(245, 158, 11, 0.15); }
+    .bi-chip.primary { background: #6366F1; border-color: #6366F1; color: #FFFFFF; }
+    .bi-split-body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .bi-section {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      flex: 1 1 50%;
+    }
+    .bi-section.bi-hidden { display: none; }
+    .bi-section.bi-full { flex: 1 1 100%; }
+    .bi-section + .bi-section:not(.bi-hidden) {
+      border-top: 2px solid #262D42;
+    }
+    .bi-sec-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 10px;
+      background: #161A25;
+      border-bottom: 1px solid #262D42;
+      font-weight: 700;
+      font-size: 11px;
+      color: #CBD5E1;
+      flex-shrink: 0;
+    }
+    .bi-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 8px 10px 12px 10px;
+    }
+    .bi-scroll::-webkit-scrollbar { width: 6px; }
+    .bi-scroll::-webkit-scrollbar-thumb { background: #2D354C; border-radius: 3px; }
+    .bi-scroll::-webkit-scrollbar-track { background: transparent; }
+    .bi-kpi-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    .bi-card {
+      background: #191D2A;
+      border: 1px solid #262D42;
+      border-radius: 6px;
+      padding: 7px 8px;
+      margin-bottom: 7px;
+    }
+    .bi-kpi-grid .bi-card { margin-bottom: 0; }
+    .bi-card-title { font-size: 10px; color: #94A3B8; margin-bottom: 2px; }
+    .bi-kpi-val { font-size: 15px; font-weight: 700; color: #38BDF8; }
+    .bi-kpi-val.red { color: #F87171; }
+    .bi-kpi-val.amber { color: #FBBF24; }
+    .bi-row { display: flex; align-items: center; gap: 5px; }
+    .bi-input, .bi-select {
+      background: #0D0F14;
+      border: 1px solid #262D42;
+      color: #F8FAFC;
+      border-radius: 5px;
+      padding: 4px 7px;
+      font-size: 11px;
+      outline: none;
+      width: 100%;
+    }
+    .bi-input:focus, .bi-select:focus { border-color: #6366F1; }
+    .bi-cat-bar {
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+      margin: 6px 0;
+    }
+    .bi-cat-pill {
+      background: #191D2A;
+      border: 1px solid #262D42;
+      color: #94A3B8;
+      border-radius: 4px;
+      padding: 2px 6px;
+      font-size: 10px;
+      cursor: pointer;
+    }
+    .bi-cat-pill.active { background: #6366F1; border-color: #6366F1; color: #FFFFFF; }
+    .bi-sources-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: 10px;
+      color: #94A3B8;
+      margin: 6px 0;
+    }
+    .bi-sources-bar label { display: inline-flex; align-items: center; gap: 3px; cursor: pointer; }
+    .bi-banner {
+      background: #191D2A;
+      border: 1px solid #262D42;
+      border-left: 3px solid #6366F1;
+      border-radius: 6px;
+      padding: 7px 8px;
+      margin: 6px 0 8px 0;
+    }
+    .bi-progress-bg {
+      height: 5px;
+      background: #0D0F14;
+      border-radius: 3px;
+      overflow: hidden;
+      margin-top: 5px;
+    }
+    .bi-progress-fill { height: 100%; background: #22C55E; transition: width 0.2s ease; }
+    .bi-tree-node {
+      border-left: 1px dashed #2E3650;
+      padding: 4px 0 4px 8px;
+      margin: 2px 0;
+    }
+    .bi-tree-node.depth-0 { border-left: none; padding-left: 0; }
+    .bi-tree-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+    }
+    .bi-tree-name { font-weight: 600; color: #E2E8F0; }
+    .bi-tree-nums { font-size: 10.5px; color: #94A3B8; text-align: right; }
+    .bi-ok { color: #4ADE80; font-weight: 600; }
+    .bi-miss { color: #F87171; font-weight: 600; }
+    .bi-warn { color: #FBBF24; font-weight: 600; }
+    .bi-table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
+    .bi-table th {
+      text-align: left;
+      color: #64748B;
+      font-weight: 600;
+      padding: 3px 4px;
+      border-bottom: 1px solid #262D42;
+    }
+    .bi-table td {
+      padding: 4px;
+      border-bottom: 1px solid rgba(38,45,66,0.55);
+      color: #CBD5E1;
+    }
+  </style>
+</head>
+<body>
+  <div id="bi-hud-panel"></div>
+
+  <script src="/catalog_fallback.js"></script>
+  <script>
+    (() => {
+      const FALLBACK_NAMES = {
+        hot_potato_book: 'Livro de Batata Quente',
+        ench_baked_potato: 'Batata Assada Encantada',
+        ench_potato: 'Batata Encantada',
+        baked_potato: 'Batata Assada',
+        potato: 'Batata',
+        paper: 'Papel',
+        sugar_cane: 'Cana-de-Açúcar',
+        ouro: 'Ouro (Moedas)',
+      };
+
+      let catalogNames = new Map(Object.entries(FALLBACK_NAMES));
+      let catalogRecipes = new Map();
+      let catalogSource = 'minimal';
+
+      function formatIdTitle(id) {
+        return String(id || '')
+          .replace(/^sb_/, '')
+          .replace(/^ench_block_/, 'Bloco Enc. ')
+          .replace(/^ench_/, 'Enc. ')
+          .replace(/_/g, ' ')
+          .replace(/\b\w/g, (c) => c.toUpperCase());
+      }
+
+      function applyCatalogPayload(stat, sourceLabel) {
+        if (!stat || !Array.isArray(stat.recipes) || stat.recipes.length === 0) return false;
+        const names = new Map(Object.entries(FALLBACK_NAMES));
+        if (stat.names && typeof stat.names === 'object') {
+          for (const [k, v] of Object.entries(stat.names)) {
+            if (k && v) names.set(k, v);
+          }
+        }
+        const recipes = new Map();
+        for (const r of stat.recipes) {
+          if (r && r.id && r.ingredients) {
+            recipes.set(r.id, r);
+          }
+        }
+        if (recipes.size === 0) return false;
+        catalogNames = names;
+        catalogRecipes = recipes;
+        catalogSource = sourceLabel || stat.source || 'embedded';
+        return true;
+      }
+
+      applyCatalogPayload(window.__biExtStaticCatalog, 'embedded');
+
+      function itemName(id) {
+        return catalogNames.get(id) || formatIdTitle(id);
+      }
+
+      function defaultSources() {
+        return {
+          inventario: true,
+          baus: true,
+          sacos: true,
+          fazenda: true,
+          minions: true,
+        };
+      }
+
+      function addStockEntry(totals, locations, itemId, qty, locLabel) {
+        const q = Math.floor(Number(qty) || 0);
+        if (!itemId || q <= 0) return;
+        totals.set(itemId, (totals.get(itemId) || 0) + q);
+        if (!locations.has(itemId)) locations.set(itemId, []);
+        locations.get(itemId).push({ label: locLabel, qty: q });
+      }
+
+      function formatStorageLabel(key) {
+        if (key === 'saco') return 'Saco';
+        if (key === 'ender') return 'Baú do End';
+        if (key === 'aljava') return 'Aljava';
+        if (key.startsWith('bolsa')) return `Bolsa ${key.slice(5)}`;
+        if (key.startsWith('bau:')) return `Baú (${key.slice(4)})`;
+        if (key.startsWith('fazenda:')) return `Fazenda (${key.slice(8)})`;
+        return key;
+      }
+
+      function collectStock(estado, sources) {
+        const cfg = Object.assign(defaultSources(), sources || {});
+        const totals = new Map();
+        const locations = new Map();
+        if (!estado || typeof estado !== 'object') return { totals, locations };
+
+        if (cfg.inventario && estado.inventario && typeof estado.inventario === 'object') {
+          for (const [id, q] of Object.entries(estado.inventario)) {
+            addStockEntry(totals, locations, id, q, 'Mochila');
+          }
+        }
+
+        if (estado.guardado && typeof estado.guardado === 'object') {
+          for (const [boxKey, items] of Object.entries(estado.guardado)) {
+            if (!items || typeof items !== 'object') continue;
+            const isBau = boxKey.startsWith('bau:');
+            const isFazenda = boxKey.startsWith('fazenda:');
+            const isSaco = !isBau && !isFazenda;
+            if (isBau && !cfg.baus) continue;
+            if (isFazenda && !cfg.fazenda) continue;
+            if (isSaco && !cfg.sacos) continue;
+
+            const label = formatStorageLabel(boxKey);
+            for (const [id, q] of Object.entries(items)) {
+              addStockEntry(totals, locations, id, q, label);
+            }
+          }
+        }
+
+        if (cfg.fazenda && estado.fazenda && estado.fazenda.estoque && estado.fazenda.estoque.colheita) {
+          for (const [id, q] of Object.entries(estado.fazenda.estoque.colheita)) {
+            addStockEntry(totals, locations, id, q, 'Colheita Pendente');
+          }
+        }
+
+        if (cfg.minions && Array.isArray(estado.minions)) {
+          estado.minions.forEach((m, idx) => {
+            if (!m || typeof m !== 'object') return;
+            const bag = m.armazem || m.estoque || m.itens || m.drops;
+            if (bag && typeof bag === 'object') {
+              for (const [id, q] of Object.entries(bag)) {
+                addStockEntry(totals, locations, id, q, `Minion #${idx + 1}`);
+              }
+            }
+          });
+        }
+
+        if (Number(estado.ouro) > 0) {
+          addStockEntry(totals, locations, 'ouro', estado.ouro, 'Carteira');
+        }
+        if (estado.banco && Number(estado.banco.saldo) > 0) {
+          addStockEntry(totals, locations, 'ouro', estado.banco.saldo, 'Banco');
+        }
+
+        for (const list of locations.values()) {
+          list.sort((a, b) => b.qty - a.qty);
+        }
+        return { totals, locations };
+      }
+
+      function solveCraftTree(targetId, desiredQty, stockTotals) {
+        const qty = Math.max(1, Math.floor(Number(desiredQty) || 1));
+        const remaining = new Map(stockTotals || []);
+        const missingBaseTotals = new Map();
+        const totalOwnedById = stockTotals || new Map();
+
+        function expand(itemId, needed, depth, visited) {
+          const avail = Math.max(0, Math.floor(remaining.get(itemId) || 0));
+          const readyOwned = Math.min(needed, avail);
+          remaining.set(itemId, avail - readyOwned);
+          const missing = Math.max(0, needed - readyOwned);
+
+          const recipe = catalogRecipes.get(itemId);
+          const canExpand = Boolean(recipe && !visited.has(itemId) && depth < 14);
+          const children = [];
+          let craftsNeeded = 0;
+
+          if (missing > 0 && canExpand) {
+            const outQty = Math.max(1, Number(recipe.outQty) || 1);
+            craftsNeeded = Math.ceil(missing / outQty);
+            const nextVisited = new Set(visited);
+            nextVisited.add(itemId);
+
+            for (const [ingId, ingPerCraft] of Object.entries(recipe.ingredients || {})) {
+              const childNeed = craftsNeeded * Number(ingPerCraft);
+              if (childNeed > 0) {
+                children.push(expand(ingId, childNeed, depth + 1, nextVisited));
+              }
+            }
+          } else if (missing > 0) {
+            missingBaseTotals.set(itemId, (missingBaseTotals.get(itemId) || 0) + missing);
+          }
+
+          return {
+            id: itemId,
+            name: itemName(itemId),
+            depth,
+            needed,
+            readyOwned,
+            totalOwnedUnreserved: Math.floor(totalOwnedById.get(itemId) || 0),
+            missing,
+            craftsNeeded,
+            outQty: recipe ? Number(recipe.outQty) || 1 : 1,
+            hasRecipe: Boolean(recipe),
+            isBaseLeaf: !canExpand,
+            children,
+          };
+        }
+
+        const root = expand(targetId, qty, 0, new Set());
+        let totalNeedLeaf = 0;
+        let totalMissingLeaf = 0;
+        function walkLeaves(node) {
+          if (!node.children || node.children.length === 0) {
+            totalNeedLeaf += node.needed;
+            totalMissingLeaf += node.missing;
+          } else {
+            if (node.readyOwned > 0 && node.depth === 0) {
+              totalNeedLeaf += node.readyOwned;
+            }
+            node.children.forEach(walkLeaves);
+          }
+        }
+        walkLeaves(root);
+        const readyPct = totalNeedLeaf > 0
+          ? Math.max(0, Math.min(100, ((totalNeedLeaf - totalMissingLeaf) / totalNeedLeaf) * 100))
+          : (root.missing === 0 ? 100 : 0);
+
+        return {
+          root,
+          missingBaseTotals,
+          readyPct,
+          canCraftNow: missingBaseTotals.size === 0,
+        };
+      }
+
+      function computeMaxCraftable(targetId, stockTotals) {
+        if (!targetId) return 0;
+        const isFeasible = (n) => solveCraftTree(targetId, n, stockTotals).canCraftNow;
+        if (!isFeasible(1)) return 0;
+
+        let low = 1;
+        let high = 2;
+        const MAX_CAP = 1000000;
+        while (high <= MAX_CAP && isFeasible(high)) {
+          low = high;
+          high *= 2;
+        }
+        high = Math.min(high, MAX_CAP);
+        while (low < high) {
+          const mid = Math.floor((low + high + 1) / 2);
+          if (isFeasible(mid)) low = mid;
+          else high = mid - 1;
+        }
+        return low;
+      }
+
+      // --- Sessions per IdleNav account ---
+      const STORAGE_PREFS_KEY = 'bi_v2_docked_prefs';
+      const STORAGE_SESSION_PREFIX = 'bi_v2_sessao_';
+
+      const DEFAULT_PREFS = {
+        showMetrics: true,
+        showCraft: true,
+        onDemand: false,
+        period: 'session',
+        selectedRecipeId: 'hot_potato_book',
+        targetQty: 1,
+        categoryFilter: 'Todos',
+        searchQuery: '',
+        favorites: ['hot_potato_book', 'ench_baked_potato', 'ench_potato'],
+        sources: defaultSources(),
+      };
+
+      function loadPrefs() {
+        try {
+          const raw = window.localStorage.getItem(STORAGE_PREFS_KEY);
+          if (!raw) return { ...DEFAULT_PREFS };
+          const parsed = JSON.parse(raw);
+          return {
+            ...DEFAULT_PREFS,
+            ...parsed,
+            sources: { ...defaultSources(), ...(parsed.sources || {}) },
+            favorites: Array.isArray(parsed.favorites) ? parsed.favorites : DEFAULT_PREFS.favorites,
+          };
+        } catch (_) {
+          return { ...DEFAULT_PREFS };
+        }
+      }
+
+      function savePrefs(p) {
+        try {
+          window.localStorage.setItem(STORAGE_PREFS_KEY, JSON.stringify(p));
+        } catch (_) {}
+      }
+
+      let uiPrefs = loadPrefs();
+      let activeIdleNavAccountId = null;
+      let activeIdleNavAccountName = 'BlockIdle';
+      const accountStates = new Map(); // idlenavAccountId -> { name, raw, parsed, pending }
+      const gameSessions = new Map();  // gameAccountId (estado.id) -> sessionState
+      let stockCache = { totals: new Map(), locations: new Map() };
+      let jsonFeedbackTimer = null;
+      let jsonBtnLabelOverride = null;
+
+      function sumSkillXp(estado) {
+        if (!estado || !estado.habilidades || typeof estado.habilidades !== 'object') return 0;
+        let sum = 0;
+        for (const v of Object.values(estado.habilidades)) {
+          const n = Number(v);
+          if (Number.isFinite(n)) sum += n;
+        }
+        return sum;
+      }
+
+      function totalGoldEarned(estado) {
+        const ouro = Number(estado?.ouro) || 0;
+        const banco = Number(estado?.banco?.saldo) || 0;
+        const autoV = Number(estado?.autoVendido?.ouro) || 0;
+        return ouro + banco + autoV;
+      }
+
+      function snapshotRawCounts(estado) {
+        const counts = {};
+        if (estado?.colecoes && typeof estado.colecoes === 'object') {
+          for (const [k, v] of Object.entries(estado.colecoes)) {
+            const n = Number(v);
+            if (Number.isFinite(n) && n > 0) counts[k] = n;
+          }
+        }
+        const st = collectStock(estado, defaultSources()).totals;
+        for (const [k, n] of st.entries()) {
+          if (k === 'ouro') continue;
+          if (counts[k] === undefined && n > 0) counts[k] = n;
+        }
+        return counts;
+      }
+
+      function createFreshSession(estado) {
+        const now = Number(estado?.agora) || Date.now();
+        const rawCounts = snapshotRawCounts(estado);
+        const xpTotal = sumSkillXp(estado);
+        const goldTotal = totalGoldEarned(estado);
+        const waveNum = Number(estado?.masmorra?.onda) || 0;
+
+        return {
+          accountId: String(estado?.id || 'conta'),
+          startAt: now,
+          lastTs: now,
+          lastArea: String(estado?.area || '-'),
+          lastWaveNum: waveNum,
+          lastWaveTs: now,
+          lastWaveXp: xpTotal,
+          lastWaveCounts: { ...rawCounts },
+          baseCounts: { ...rawCounts },
+          latestCounts: { ...rawCounts },
+          baseXp: xpTotal,
+          latestXp: xpTotal,
+          baseGold: goldTotal,
+          latestGold: goldTotal,
+          waves: [],
+          samples: [{ ts: now, xpTotal, goldTotal, counts: { ...rawCounts } }],
+        };
+      }
+
+      function saveSessionState(sess) {
+        if (!sess) return;
+        try {
+          window.localStorage.setItem(STORAGE_SESSION_PREFIX + sess.accountId, JSON.stringify(sess));
+        } catch (_) {}
+      }
+
+      function loadOrCreateSession(estado) {
+        const accId = String(estado?.id || 'conta');
+        if (gameSessions.has(accId)) return gameSessions.get(accId);
+
+        try {
+          const saved = window.localStorage.getItem(STORAGE_SESSION_PREFIX + accId);
+          if (saved) {
+            const parsed = JSON.parse(saved);
+            if (parsed && parsed.accountId === accId && parsed.baseCounts) {
+              gameSessions.set(accId, parsed);
+              return parsed;
+            }
+          }
+        } catch (_) {}
+
+        const fresh = createFreshSession(estado);
+        gameSessions.set(accId, fresh);
+        saveSessionState(fresh);
+        return fresh;
+      }
+
+      function computeDropsDelta(prevCounts, nextCounts) {
+        const out = {};
+        let total = 0;
+        for (const [k, v] of Object.entries(nextCounts || {})) {
+          const delta = Math.floor(v - (prevCounts[k] || 0));
+          if (delta > 0) {
+            out[k] = delta;
+            total += delta;
+          }
+        }
+        return { drops: out, total };
+      }
+
+      function updateSessionMetrics(estado) {
+        if (!estado || typeof estado !== 'object') return;
+        const sess = loadOrCreateSession(estado);
+        const now = Number(estado.agora) || Date.now();
+        const curCounts = snapshotRawCounts(estado);
+        const curXp = sumSkillXp(estado);
+        const curGold = totalGoldEarned(estado);
+        const curWave = Number(estado.masmorra?.onda) || 0;
+        const curArea = String(estado.area || '-');
+
+        if (curWave > sess.lastWaveNum && sess.lastWaveNum > 0) {
+          const durationSec = Math.max(1, Math.round((now - sess.lastWaveTs) / 1000));
+          const xpGain = Math.max(0, Math.round(curXp - sess.lastWaveXp));
+          const { drops, total } = computeDropsDelta(sess.lastWaveCounts, curCounts);
+          const completedNum = curWave - 1;
+          sess.waves.unshift({
+            ts: now,
+            label: `Onda #${completedNum}`,
+            durationSec,
+            xpGain,
+            drops,
+            totalDrops: total,
+          });
+          if (sess.waves.length > 60) sess.waves.length = 60;
+          sess.lastWaveTs = now;
+          sess.lastWaveXp = curXp;
+          sess.lastWaveCounts = { ...curCounts };
+        } else if (curWave !== sess.lastWaveNum) {
+          sess.lastWaveTs = now;
+          sess.lastWaveXp = curXp;
+          sess.lastWaveCounts = { ...curCounts };
+        }
+
+        sess.lastWaveNum = curWave;
+        sess.lastArea = curArea;
+        sess.lastTs = now;
+        sess.latestCounts = { ...curCounts };
+        sess.latestXp = curXp;
+        sess.latestGold = curGold;
+
+        const lastSample = sess.samples[sess.samples.length - 1];
+        if (!lastSample || now - lastSample.ts >= 10000) {
+          sess.samples.push({ ts: now, xpTotal: curXp, goldTotal: curGold, counts: { ...curCounts } });
+          const cutoff = now - 3700000;
+          while (sess.samples.length > 2 && sess.samples[0].ts < cutoff) {
+            sess.samples.shift();
+          }
+          if (sess.samples.length > 360) sess.samples.shift();
+        }
+        saveSessionState(sess);
+      }
+
+      function getActiveRecord() {
+        if (!activeIdleNavAccountId) return null;
+        return accountStates.get(activeIdleNavAccountId) || null;
+      }
+
+      function getPeriodSummary(estado) {
+        if (!estado) return null;
+        const accId = String(estado.id || 'conta');
+        const sess = gameSessions.get(accId);
+        if (!sess) return null;
+        const now = Number(estado.agora) || sess.lastTs || Date.now();
+        const isHour = uiPrefs.period === 'hour';
+
+        let refTs = sess.startAt;
+        let refCounts = sess.baseCounts;
+        let refXp = sess.baseXp;
+        let refGold = sess.baseGold;
+        let wavesList = sess.waves;
+
+        if (isHour && sess.samples.length > 0) {
+          const hourAgo = now - 3600000;
+          const sample = sess.samples.find((s) => s.ts >= hourAgo) || sess.samples[0];
+          refTs = sample.ts;
+          refCounts = sample.counts;
+          refXp = sample.xpTotal;
+          refGold = sample.goldTotal;
+          wavesList = sess.waves.filter((w) => w.ts >= hourAgo);
+        }
+
+        const elapsedMs = Math.max(1000, now - refTs);
+        const elapsedHours = elapsedMs / 3600000;
+        const elapsedMins = elapsedMs / 60000;
+
+        const xpGained = Math.max(0, sess.latestXp - refXp);
+        const goldGained = Math.max(0, sess.latestGold - refGold);
+        const { drops: dropsMap, total: dropsTotal } = computeDropsDelta(refCounts, sess.latestCounts);
+
+        const avgWaveSec = wavesList.length > 0
+          ? Math.round(wavesList.reduce((acc, w) => acc + w.durationSec, 0) / wavesList.length)
+          : 0;
+        const wavesPerHour = avgWaveSec > 0 ? 3600 / avgWaveSec : (wavesList.length / Math.max(0.016, elapsedHours));
+
+        const dropsSorted = Object.entries(dropsMap)
+          .map(([id, total]) => ({
+            id,
+            name: itemName(id),
+            total,
+            perHour: total / elapsedHours,
+            perMin: total / elapsedMins,
+            perWave: wavesList.length > 0 ? total / wavesList.length : 0,
+          }))
+          .sort((a, b) => b.total - a.total);
+
+        return {
+          elapsedHours,
+          xpGained,
+          xpPerHour: xpGained / elapsedHours,
+          goldGained,
+          goldPerHour: goldGained / elapsedHours,
+          wavesCount: wavesList.length,
+          waves: wavesList,
+          avgWaveSec,
+          wavesPerHour,
+          dropsSorted,
+          dropsMap,
+          dropsTotal,
+        };
+      }
+
+      function escapeHtml(s) {
+        return String(s == null ? '' : s)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function fmtInt(n) {
+        return Math.round(Number(n) || 0).toLocaleString('pt-BR');
+      }
+
+      function fmtCompact(n) {
+        const v = Number(n) || 0;
+        if (v >= 1e6) return `${(v / 1e6).toFixed(2).replace('.', ',')}M`;
+        if (v >= 1e4) return `${(v / 1e3).toFixed(1).replace('.', ',')}K`;
+        if (v >= 100) return Math.round(v).toLocaleString('pt-BR');
+        if (v >= 10) return v.toFixed(1).replace('.', ',');
+        return v.toFixed(2).replace('.', ',');
+      }
+
+      function fmtEta(hours) {
+        if (!Number.isFinite(hours) || hours <= 0) return '—';
+        const totalSec = Math.round(hours * 3600);
+        if (totalSec < 60) return `${totalSec}s`;
+        const mins = Math.floor(totalSec / 60);
+        if (mins < 60) return `${mins}m`;
+        const h = Math.floor(mins / 60);
+        const m = mins % 60;
+        if (h >= 99) return `+99h`;
+        return `${h}h${String(m).padStart(2, '0')}m`;
+      }
+
+      const CAMPOS_UTEIS = [
+        'id', 'area', 'voltaCombate', 'ouro', 'gemas', 'bits', 'nivel', 'banco',
+        'hp', 'hpMax', 'defesa', 'atributos', 'mana', 'classe', 'poderMagico',
+        'espada', 'armas', 'armadura', 'estrelas', 'estrelasDragao',
+        'reforjas', 'reforjasDe', 'reforjasArm', 'encantos', 'encantosDe',
+        'acessorios', 'suporte', 'autoBeber', 'pocaoNivel',
+        'habilidades', 'colecoes', 'slayer', 'prog',
+        'picareta', 'machado', 'broca', 'mineracao', 'camada',
+        'filtroPedra', 'filtroPedraLiberado', 'anas', 'forja',
+        'pet', 'petXp', 'petRar', 'guardaPet',
+        'compactador', 'autoCompactar', 'apagador', 'minions',
+        'cataAndar', 'catacumbasFeitas', 'kuudraFeito',
+        'inventario', 'guardado',
+      ];
+
+      function filtrarEstadoUtil(txt) {
+        try {
+          const dados = JSON.parse(txt);
+          const est = dados && dados.estado ? dados.estado : dados;
+          if (!est || typeof est !== 'object') return txt;
+          const limpo = {};
+          for (const k of CAMPOS_UTEIS) {
+            if (est[k] !== undefined && est[k] !== null) limpo[k] = est[k];
+          }
+          if (limpo.colecoes && typeof limpo.colecoes === 'object') {
+            limpo.colecoes = Object.fromEntries(Object.entries(limpo.colecoes).filter(([, v]) => Number(v) > 0));
+          }
+          if (limpo.inventario && typeof limpo.inventario === 'object') {
+            limpo.inventario = Object.fromEntries(Object.entries(limpo.inventario).filter(([, v]) => Number(v) > 0));
+          }
+          return JSON.stringify(limpo, null, 2);
+        } catch (_) {
+          return txt;
+        }
+      }
+
+      function copiarTexto(texto) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          return navigator.clipboard.writeText(texto).catch(() => copiarFallback(texto));
+        }
+        return Promise.resolve(copiarFallback(texto));
+      }
+
+      function copiarFallback(texto) {
+        const ta = document.createElement('textarea');
+        ta.value = texto;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+
+      function normText(s) {
+        return String(s || '')
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '');
+      }
+
+      function getFilteredCatalogRecipes() {
+        const q = normText(uiPrefs.searchQuery).trim();
+        const catF = uiPrefs.categoryFilter || 'Todos';
+        const favSet = new Set(uiPrefs.favorites || []);
+        const all = Array.from(catalogRecipes.values());
+        const nonSkyblockCats = new Set([
+          'encantados', 'mesa', 'forja', 'armaduras', 'gemas', 'fornalha', 'minions', 'sacos/bolsas',
+        ]);
+
+        const filtered = all.filter((r) => {
+          if (catF === 'Favoritos' && !favSet.has(r.id)) return false;
+          if (catF !== 'Todos' && catF !== 'Favoritos') {
+            const rc = String(r.categoria || '').toLowerCase();
+            if (catF === 'SkyBlock') {
+              if (nonSkyblockCats.has(rc)) return false;
+            } else if (catF === 'Forja') {
+              if (rc !== 'forja' && r.fonte !== 'ARMADURA_FORJA') return false;
+            } else if (rc !== catF.toLowerCase()) {
+              return false;
+            }
+          }
+          if (q) {
+            return normText(r.nome).includes(q)
+              || normText(r.id).includes(q)
+              || normText(r.categoria).includes(q);
+          }
+          return true;
+        });
+
+        filtered.sort((a, b) => {
+          const af = favSet.has(a.id) ? 0 : 1;
+          const bf = favSet.has(b.id) ? 0 : 1;
+          if (af !== bf) return af - bf;
+          return a.nome.localeCompare(b.nome, 'pt-BR');
+        });
+        return filtered;
+      }
+
+      function renderTreeNodeHtml(node, locationsMap) {
+        const locs = locationsMap.get(node.id) || [];
+        const locTitle = locs.length > 0
+          ? locs.slice(0, 8).map((l) => `${l.label}: ${fmtInt(l.qty)}`).join(' | ')
+          : 'Nenhum em estoque';
+
+        const statusBadge = node.missing === 0
+          ? `<span class="bi-ok">✅ Pronto</span>`
+          : `<span class="bi-miss">Falta ${fmtInt(node.missing)}</span>`;
+
+        const craftNote = node.craftsNeeded > 0 && node.outQty > 1
+          ? ` <span style="color:#64748B;">(${fmtInt(node.craftsNeeded)}× craft de ${node.outQty})</span>`
+          : '';
+
+        const childrenHtml = (node.children || []).map((c) => renderTreeNodeHtml(c, locationsMap)).join('');
+
+        return `
+          <div class="bi-tree-node depth-${Math.min(node.depth, 6)}">
+            <div class="bi-tree-head">
+              <div class="bi-tree-name" title="${escapeHtml(node.id)}">${escapeHtml(node.name)}${craftNote}</div>
+              <div class="bi-tree-nums" title="${escapeHtml(locTitle)}">
+                Precisa <b>${fmtInt(node.needed)}</b> · Tem <b style="color:#38BDF8;">${fmtInt(node.readyOwned)}</b> · ${statusBadge}
+              </div>
+            </div>
+            ${childrenHtml}
+          </div>
+        `;
+      }
+
+      const panelEl = document.getElementById('bi-hud-panel');
+      const cats = ['Todos', 'Favoritos', 'SkyBlock', 'Encantados', 'Forja', 'Armaduras', 'Minions', 'Sacos/Bolsas', 'Mesa', 'Fornalha', 'Gemas'];
+      const catPillsHtml = cats.map((c) =>
+        `<button type="button" class="bi-cat-pill ${uiPrefs.categoryFilter === c ? 'active' : ''}" data-cat="${c}">${c}</button>`
+      ).join('');
+      const favSetInit = new Set(uiPrefs.favorites || []);
+
+      panelEl.innerHTML = `
+        <div class="bi-top-bar">
+          <div class="bi-brand" id="bi-brand-title"><span id="bi-status-dot" class="bi-dot wait"></span>BlockIdle</div>
+          <button type="button" id="bi-btn-tog-metrics" class="bi-chip" title="Mostrar/ocultar Métricas">📊 Métricas</button>
+          <button type="button" id="bi-btn-tog-craft" class="bi-chip" title="Mostrar/ocultar Craft">⚒️ Craft</button>
+          <button type="button" id="bi-btn-ondemand" class="bi-chip" title="Alternar atualização Ao Vivo vs Sob Demanda">⚡ AoVivo</button>
+          <button type="button" id="bi-btn-refresh" class="bi-chip" style="display:none;" title="Ler último /api/estado capturado">↻ Atualizar</button>
+          <button type="button" id="bi-btn-json" class="bi-chip" title="Clique: JSON útil | Shift+Clique: JSON completo">📋 F5 1x</button>
+          <button type="button" id="bi-btn-collapse" class="bi-chip" title="Ocultar painel BlockIdle (Ctrl+M)">»</button>
+        </div>
+
+        <div class="bi-split-body">
+          <section id="bi-sec-metrics" class="bi-section">
+            <div class="bi-sec-head">
+              <span>Métricas &amp; Produtividade</span>
+              <span style="font-size:10px; color:#64748B;">100% leitura</span>
+            </div>
+            <div id="bi-metrics-body" class="bi-scroll"></div>
+          </section>
+
+          <section id="bi-sec-craft" class="bi-section">
+            <div class="bi-sec-head">
+              <span>Objetivo / Craft Automático</span>
+              <span id="bi-cat-count" style="font-size:10px; color:#64748B;"></span>
+            </div>
+            <div class="bi-scroll">
+              <div class="bi-row">
+                <input id="bi-craft-search" class="bi-input" type="text" placeholder="Buscar craft (ex: batata, livro, minion...)" value="${escapeHtml(uiPrefs.searchQuery)}" />
+                <button type="button" id="bi-btn-fav" class="bi-chip ${favSetInit.has(uiPrefs.selectedRecipeId) ? 'active' : ''}" title="Favoritar item selecionado">★</button>
+              </div>
+              <div class="bi-cat-bar">${catPillsHtml}</div>
+              <div class="bi-row" style="margin-bottom:6px;">
+                <select id="bi-craft-select" class="bi-select"></select>
+              </div>
+              <div class="bi-row">
+                <span style="color:#94A3B8; white-space:nowrap;">Qtd:</span>
+                <button type="button" id="bi-qty-dec" class="bi-chip">-</button>
+                <input id="bi-qty-input" class="bi-input" type="number" min="1" max="100000" value="${Number(uiPrefs.targetQty) || 1}" style="width:68px; text-align:center;" />
+                <button type="button" id="bi-qty-inc" class="bi-chip">+</button>
+                <button type="button" class="bi-chip bi-qty-preset" data-q="1">1</button>
+                <button type="button" class="bi-chip bi-qty-preset" data-q="5">5</button>
+                <button type="button" class="bi-chip bi-qty-preset" data-q="10">10</button>
+                <button type="button" class="bi-chip bi-qty-preset" data-q="64">64</button>
+                <button type="button" id="bi-qty-max" class="bi-chip primary" title="Calcular e selecionar o máximo craftável agora">Máx</button>
+              </div>
+              <div class="bi-sources-bar">
+                <label><input type="checkbox" data-src="inventario" ${uiPrefs.sources.inventario ? 'checked' : ''} /> Mochila</label>
+                <label><input type="checkbox" data-src="baus" ${uiPrefs.sources.baus ? 'checked' : ''} /> Baús</label>
+                <label><input type="checkbox" data-src="sacos" ${uiPrefs.sources.sacos ? 'checked' : ''} /> Saco/Bolsas</label>
+                <label><input type="checkbox" data-src="fazenda" ${uiPrefs.sources.fazenda ? 'checked' : ''} /> Fazenda</label>
+                <label><input type="checkbox" data-src="minions" ${uiPrefs.sources.minions ? 'checked' : ''} /> Minions</label>
+              </div>
+              <div id="bi-craft-result"></div>
+            </div>
+          </section>
+        </div>
+      `;
+
+      const metricsBodyEl = panelEl.querySelector('#bi-metrics-body');
+      const craftListEl = panelEl.querySelector('#bi-craft-select');
+      const craftResultEl = panelEl.querySelector('#bi-craft-result');
+
+      function updateStatusBadges() {
+        const rec = getActiveRecord();
+        const brandEl = panelEl.querySelector('#bi-brand-title');
+        if (brandEl) {
+          const dotClass = rec?.pending ? 'pending' : (rec?.parsed ? '' : 'wait');
+          brandEl.innerHTML = `<span id="bi-status-dot" class="bi-dot ${dotClass}"></span>${escapeHtml(activeIdleNavAccountName || 'BlockIdle')}`;
+        }
+
+        const secM = panelEl.querySelector('#bi-sec-metrics');
+        const secC = panelEl.querySelector('#bi-sec-craft');
+        if (!uiPrefs.showMetrics && !uiPrefs.showCraft) uiPrefs.showCraft = true;
+        secM.classList.toggle('bi-hidden', !uiPrefs.showMetrics);
+        secC.classList.toggle('bi-hidden', !uiPrefs.showCraft);
+        secM.classList.toggle('bi-full', uiPrefs.showMetrics && !uiPrefs.showCraft);
+        secC.classList.toggle('bi-full', uiPrefs.showCraft && !uiPrefs.showMetrics);
+
+        panelEl.querySelector('#bi-btn-tog-metrics').className = uiPrefs.showMetrics ? 'bi-chip active' : 'bi-chip';
+        panelEl.querySelector('#bi-btn-tog-craft').className = uiPrefs.showCraft ? 'bi-chip active' : 'bi-chip';
+
+        const modeBtn = panelEl.querySelector('#bi-btn-ondemand');
+        modeBtn.textContent = uiPrefs.onDemand ? '💤 SobDem' : '⚡ AoVivo';
+        modeBtn.className = uiPrefs.onDemand ? 'bi-chip warn' : 'bi-chip active';
+
+        const refBtn = panelEl.querySelector('#bi-btn-refresh');
+        refBtn.style.display = uiPrefs.onDemand ? 'inline-block' : 'none';
+        refBtn.className = rec?.pending ? 'bi-chip warn' : 'bi-chip';
+        refBtn.textContent = rec?.pending ? '↻ Atualizar*' : '↻ Atualizar';
+
+        const copyBtn = panelEl.querySelector('#bi-btn-json');
+        copyBtn.textContent = jsonBtnLabelOverride || (rec?.raw ? '📋 JSON' : '📋 F5 1x');
+      }
+
+      function populateCraftSelect() {
+        const filtered = getFilteredCatalogRecipes();
+        const cntEl = panelEl.querySelector('#bi-cat-count');
+        if (cntEl) {
+          const srcTag = catalogSource === 'live'
+            ? 'ao vivo'
+            : (catalogSource === 'embedded' ? 'completo' : 'base');
+          const countTxt = filtered.length === catalogRecipes.size
+            ? `${catalogRecipes.size}`
+            : `${filtered.length}/${catalogRecipes.size}`;
+          cntEl.textContent = `${countTxt} crafts · ${srcTag}`;
+        }
+        if (filtered.length === 0) {
+          craftListEl.innerHTML = '<option value="">Nenhum item encontrado</option>';
+          return;
+        }
+        if (!filtered.some((r) => r.id === uiPrefs.selectedRecipeId) && filtered[0]) {
+          uiPrefs.selectedRecipeId = filtered[0].id;
+        }
+        const favSet = new Set(uiPrefs.favorites || []);
+        craftListEl.innerHTML = filtered.map((r) => {
+          const star = favSet.has(r.id) ? '★ ' : '';
+          return `<option value="${escapeHtml(r.id)}" ${r.id === uiPrefs.selectedRecipeId ? 'selected' : ''}>${star}${escapeHtml(r.nome)} [${escapeHtml(r.categoria)}]</option>`;
+        }).join('');
+      }
+
+      function renderMetricsSection() {
+        if (!uiPrefs.showMetrics) return;
+        const rec = getActiveRecord();
+        const est = rec?.parsed || null;
+        if (!est) {
+          metricsBodyEl.innerHTML = `<div class="bi-card"><div class="bi-card-title">Aguardando captura (${escapeHtml(activeIdleNavAccountName)})</div><div>Mova-se ou aguarde o próximo <code>/api/estado</code> desta aba (ou dê F5 1x).</div></div>`;
+          return;
+        }
+
+        const summary = getPeriodSummary(est);
+        if (!summary) return;
+        stockCache = collectStock(est, uiPrefs.sources);
+
+        const accId = escapeHtml(est.id || 'conta');
+        const area = escapeHtml(est.area || '-');
+        const waveNum = Number(est.masmorra?.onda) || 0;
+        const focusCraft = catalogRecipes.get(uiPrefs.selectedRecipeId);
+        let focusBaseId = 'potato';
+        if (focusCraft) {
+          const tree = solveCraftTree(focusCraft.id, 1, stockCache.totals);
+          const firstMissing = Array.from(tree.missingBaseTotals.keys())[0];
+          if (firstMissing) focusBaseId = firstMissing;
+          else if (summary.dropsSorted[0]) focusBaseId = summary.dropsSorted[0].id;
+        } else if (summary.dropsSorted[0]) {
+          focusBaseId = summary.dropsSorted[0].id;
+        }
+
+        const focusGained = summary.dropsMap[focusBaseId] || 0;
+        const focusName = escapeHtml(itemName(focusBaseId));
+        const focusEnchId = 'ench_' + focusBaseId;
+        const focusEnchOwned = stockCache.totals.get(focusEnchId) || 0;
+        const focusRawOwned = stockCache.totals.get(focusBaseId) || 0;
+        const toNextEnch = 160 - (focusRawOwned % 160);
+        const focusPerWave = summary.wavesCount > 0 ? focusGained / summary.wavesCount : 0;
+
+        const minionCount = Array.isArray(est.minions) ? est.minions.length : 0;
+        let farmPendingTotal = 0;
+        if (est.fazenda?.estoque?.colheita) {
+          for (const v of Object.values(est.fazenda.estoque.colheita)) farmPendingTotal += Number(v) || 0;
+        }
+        const farmBauTotal = est.guardado?.['fazenda:colheita']
+          ? Object.values(est.guardado['fazenda:colheita']).reduce((a, b) => a + (Number(b) || 0), 0)
+          : 0;
+
+        const wavesRows = summary.waves.slice(0, 12).map((w) => {
+          const topDropEntry = Object.entries(w.drops || {}).sort((a, b) => b[1] - a[1])[0];
+          const dropTxt = topDropEntry ? `${fmtInt(topDropEntry[1])} ${escapeHtml(itemName(topDropEntry[0]).split(' ')[0])}` : '0';
+          return `<tr>
+            <td><b>${escapeHtml(w.label)}</b></td>
+            <td>${w.durationSec}s</td>
+            <td>${dropTxt}</td>
+            <td>+${fmtCompact(w.xpGain)}</td>
+          </tr>`;
+        }).join('');
+
+        const dropsRows = summary.dropsSorted.slice(0, 14).map((d) => `<tr>
+          <td>${escapeHtml(d.name)}</td>
+          <td><b>${fmtInt(d.total)}</b></td>
+          <td>${fmtCompact(d.perHour)}/h</td>
+        </tr>`).join('');
+
+        metricsBodyEl.innerHTML = `
+          <div class="bi-row" style="margin-bottom:7px; justify-content:space-between;">
+            <select id="bi-period-sel" class="bi-select" style="width:auto; flex:1;">
+              <option value="session" ${uiPrefs.period === 'session' ? 'selected' : ''}>Sessão Atual (${fmtEta(summary.elapsedHours)})</option>
+              <option value="hour" ${uiPrefs.period === 'hour' ? 'selected' : ''}>Última Hora (60m)</option>
+            </select>
+            <button id="bi-btn-reset-sess" class="bi-chip" title="Zerar contadores desta conta">↻ Resetar</button>
+          </div>
+
+          <div class="bi-kpi-grid">
+            <div class="bi-card">
+              <div class="bi-card-title">Ondas Totais</div>
+              <div class="bi-kpi-val">${fmtInt(summary.wavesCount)} <span style="font-size:10.5px; color:#94A3B8;">(Onda #${fmtInt(waveNum)})</span></div>
+              <div class="bi-kpi-sub">${accId} · ${area}</div>
+            </div>
+            <div class="bi-card">
+              <div class="bi-card-title">Tempo Médio / Ritmo</div>
+              <div class="bi-kpi-val">${summary.avgWaveSec > 0 ? `${summary.avgWaveSec}s` : '—'}</div>
+              <div class="bi-kpi-sub">~${fmtCompact(summary.wavesPerHour)}/h · +${fmtCompact(summary.xpPerHour)} XP/h</div>
+            </div>
+            <div class="bi-card">
+              <div class="bi-card-title">${focusName} / Sessão</div>
+              <div class="bi-kpi-val red">${fmtInt(focusGained)}</div>
+              <div class="bi-kpi-sub">Méd: ${fmtCompact(focusPerWave)}/onda · ${fmtCompact(focusGained / Math.max(0.016, summary.elapsedHours))}/h</div>
+              <div class="bi-kpi-sub" style="color:#F87171;">Enc.: ${fmtInt(focusEnchOwned)} · faltam ${fmtInt(toNextEnch)} p/ +1</div>
+            </div>
+            <div class="bi-card">
+              <div class="bi-card-title">Fazenda &amp; Minions</div>
+              <div class="bi-kpi-val amber">${fmtInt(farmPendingTotal + farmBauTotal)}</div>
+              <div class="bi-kpi-sub">Minions: ${minionCount} · Ouro: +${fmtCompact(summary.goldPerHour)}/h</div>
+              <div class="bi-kpi-sub">Colheita pend.: ${fmtInt(farmPendingTotal)}</div>
+            </div>
+          </div>
+
+          <div class="bi-card">
+            <div class="bi-card-title" style="font-weight:700; color:#CBD5E1; margin-bottom:4px;">Resumo por Andar / Onda</div>
+            ${wavesRows ? `<table class="bi-table"><thead><tr><th>Etapa</th><th>Tempo</th><th>Principal</th><th>XP</th></tr></thead><tbody>${wavesRows}</tbody></table>`
+              : `<div class="bi-kpi-sub">Aguardando conclusão da próxima onda...</div>`}
+          </div>
+
+          <div class="bi-card" style="margin-bottom:0;">
+            <div class="bi-card-title" style="font-weight:700; color:#CBD5E1; margin-bottom:4px;">Drops Acumulados (Sessão)</div>
+            ${dropsRows ? `<table class="bi-table"><thead><tr><th>Item</th><th>Total</th><th>Taxa/h</th></tr></thead><tbody>${dropsRows}</tbody></table>`
+              : `<div class="bi-kpi-sub">Nenhum incremento de coleção/drop detectado ainda.</div>`}
+          </div>
+        `;
+
+        metricsBodyEl.querySelector('#bi-period-sel')?.addEventListener('change', (ev) => {
+          uiPrefs.period = ev.target.value;
+          savePrefs(uiPrefs);
+          renderMetricsSection();
+        });
+        metricsBodyEl.querySelector('#bi-btn-reset-sess')?.addEventListener('click', () => {
+          const curEst = getActiveRecord()?.parsed;
+          if (curEst) {
+            const fresh = createFreshSession(curEst);
+            gameSessions.set(fresh.accountId, fresh);
+            saveSessionState(fresh);
+            renderMetricsSection();
+          }
+        });
+      }
+
+      function renderCraftResultOnly() {
+        if (!uiPrefs.showCraft) return;
+        const est = getActiveRecord()?.parsed || null;
+        if (!est) {
+          craftResultEl.innerHTML = `<div class="bi-card">Aguardando captura de <code>/api/estado</code> (${escapeHtml(activeIdleNavAccountName)})...</div>`;
+          return;
+        }
+
+        const recipe = catalogRecipes.get(uiPrefs.selectedRecipeId);
+        if (!recipe) {
+          craftResultEl.innerHTML = `<div class="bi-card">Selecione um item acima (${catalogRecipes.size} receitas carregadas).</div>`;
+          return;
+        }
+
+        stockCache = collectStock(est, uiPrefs.sources);
+        const qty = Math.max(1, Math.floor(Number(uiPrefs.targetQty) || 1));
+        const maxNow = computeMaxCraftable(recipe.id, stockCache.totals);
+        const solve = solveCraftTree(recipe.id, qty, stockCache.totals);
+
+        const summary = getPeriodSummary(est);
+        const missingRows = Array.from(solve.missingBaseTotals.entries()).map(([baseId, miss]) => {
+          const rateHr = summary && summary.dropsMap[baseId] ? summary.dropsMap[baseId] / summary.elapsedHours : 0;
+          const etaTxt = rateHr > 0 ? fmtEta(miss / rateHr) : '—';
+          const totalStockBase = stockCache.totals.get(baseId) || 0;
+          return `<tr>
+            <td>${escapeHtml(itemName(baseId))}</td>
+            <td><b style="color:#38BDF8;">${fmtInt(totalStockBase)}</b></td>
+            <td><b style="color:#F87171;">${fmtInt(miss)}</b></td>
+            <td>${etaTxt}</td>
+          </tr>`;
+        }).join('');
+
+        let overallEta = '—';
+        if (summary && solve.missingBaseTotals.size > 0) {
+          let worstHours = 0;
+          let hasRate = false;
+          for (const [baseId, miss] of solve.missingBaseTotals.entries()) {
+            const rateHr = summary.dropsMap[baseId] ? summary.dropsMap[baseId] / summary.elapsedHours : 0;
+            if (rateHr > 0) {
+              hasRate = true;
+              worstHours = Math.max(worstHours, miss / rateHr);
+            }
+          }
+          if (hasRate) overallEta = fmtEta(worstHours);
+        }
+
+        const maxBadgeClass = maxNow >= qty ? 'bi-ok' : (maxNow > 0 ? 'bi-warn' : 'bi-miss');
+        const catalogTag = catalogSource === 'live'
+          ? '(ao vivo do jogo)'
+          : (catalogSource === 'embedded' ? '(catálogo completo)' : '(base)');
+
+        craftResultEl.innerHTML = `
+          <div class="bi-banner">
+            <div class="bi-row" style="justify-content:space-between;">
+              <span>Você pode craftar agora: <b class="${maxBadgeClass}" style="font-size:13px;">${fmtInt(maxNow)}×</b></span>
+              <span style="color:#94A3B8;">Progresso: <b>${solve.readyPct.toFixed(1).replace('.', ',')}%</b> · ETA: <b>${overallEta}</b></span>
+            </div>
+            <div style="font-size:10px; color:#64748B; margin-top:2px;">
+              Catálogo: ${catalogRecipes.size} receitas ${catalogTag} ${recipe.meta ? `· ${escapeHtml(recipe.meta)}` : ''}
+            </div>
+            <div class="bi-progress-bg"><div class="bi-progress-fill" style="width:${solve.readyPct.toFixed(1)}%;"></div></div>
+          </div>
+
+          <div class="bi-card">
+            <div class="bi-card-title" style="font-weight:700; color:#CBD5E1; margin-bottom:4px;">Árvore até o Item Base (Tem pronto vs Falta)</div>
+            ${renderTreeNodeHtml(solve.root, stockCache.locations)}
+          </div>
+
+          <div class="bi-card" style="margin-bottom:0;">
+            <div class="bi-card-title" style="font-weight:700; color:#CBD5E1; margin-bottom:4px;">Resumo Total de Itens Base Faltantes</div>
+            ${missingRows
+              ? `<table class="bi-table"><thead><tr><th>Item Base</th><th>Estoque</th><th>Falta</th><th>ETA</th></tr></thead><tbody>${missingRows}</tbody></table>`
+              : `<div class="bi-ok" style="padding:3px 0;">✅ Todos os materiais para ${fmtInt(qty)}× ${escapeHtml(recipe.nome)} estão prontos!</div>`}
+          </div>
+        `;
+      }
+
+      function renderVisibleUi() {
+        updateStatusBadges();
+        if (uiPrefs.showMetrics) renderMetricsSection();
+        if (uiPrefs.showCraft) {
+          populateCraftSelect();
+          renderCraftResultOnly();
+        }
+      }
+
+      // Button events
+      panelEl.querySelector('#bi-btn-collapse').addEventListener('click', () => {
+        if (window.chrome && window.chrome.webview) {
+          window.chrome.webview.postMessage(JSON.stringify({ type: 'bi_panel_close' }));
+        }
+      });
+
+      panelEl.querySelector('#bi-btn-tog-metrics').addEventListener('click', () => {
+        if (uiPrefs.showMetrics && !uiPrefs.showCraft) return;
+        uiPrefs.showMetrics = !uiPrefs.showMetrics;
+        savePrefs(uiPrefs);
+        renderVisibleUi();
+      });
+
+      panelEl.querySelector('#bi-btn-tog-craft').addEventListener('click', () => {
+        if (uiPrefs.showCraft && !uiPrefs.showMetrics) return;
+        uiPrefs.showCraft = !uiPrefs.showCraft;
+        savePrefs(uiPrefs);
+        renderVisibleUi();
+      });
+
+      panelEl.querySelector('#bi-btn-ondemand').addEventListener('click', () => {
+        uiPrefs.onDemand = !uiPrefs.onDemand;
+        savePrefs(uiPrefs);
+        const rec = getActiveRecord();
+        if (!uiPrefs.onDemand && rec && rec.pending && rec.latestRaw) {
+          applyRawToRecord(activeIdleNavAccountId, rec.name, rec.latestRaw, true);
+        } else {
+          updateStatusBadges();
+        }
+      });
+
+      panelEl.querySelector('#bi-btn-refresh').addEventListener('click', () => {
+        const rec = getActiveRecord();
+        if (rec && rec.latestRaw) {
+          applyRawToRecord(activeIdleNavAccountId, rec.name, rec.latestRaw, true);
+        }
+      });
+
+      panelEl.querySelector('#bi-btn-json').addEventListener('click', async (ev) => {
+        const rec = getActiveRecord();
+        if (!rec || !rec.raw) {
+          jsonBtnLabelOverride = '⚠️ F5 1x';
+          updateStatusBadges();
+          clearTimeout(jsonFeedbackTimer);
+          jsonFeedbackTimer = setTimeout(() => { jsonBtnLabelOverride = null; updateStatusBadges(); }, 1800);
+          return;
+        }
+        const txt = ev.shiftKey ? rec.raw : filtrarEstadoUtil(rec.raw);
+        await copiarTexto(txt);
+        jsonBtnLabelOverride = ev.shiftKey ? '✅ Full!' : '✅ Copiado!';
+        updateStatusBadges();
+        clearTimeout(jsonFeedbackTimer);
+        jsonFeedbackTimer = setTimeout(() => { jsonBtnLabelOverride = null; updateStatusBadges(); }, 1600);
+      });
+
+      const searchInput = panelEl.querySelector('#bi-craft-search');
+      searchInput.addEventListener('input', () => {
+        uiPrefs.searchQuery = searchInput.value;
+        savePrefs(uiPrefs);
+        populateCraftSelect();
+        renderCraftResultOnly();
+      });
+
+      panelEl.querySelectorAll('.bi-cat-pill').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          uiPrefs.categoryFilter = btn.dataset.cat;
+          savePrefs(uiPrefs);
+          panelEl.querySelectorAll('.bi-cat-pill').forEach((b) => b.classList.toggle('active', b === btn));
+          populateCraftSelect();
+          renderCraftResultOnly();
+        });
+      });
+
+      craftListEl.addEventListener('change', () => {
+        uiPrefs.selectedRecipeId = craftListEl.value;
+        panelEl.querySelector('#bi-btn-fav').classList.toggle('active', (uiPrefs.favorites || []).includes(uiPrefs.selectedRecipeId));
+        savePrefs(uiPrefs);
+        renderCraftResultOnly();
+        renderMetricsSection();
+      });
+
+      panelEl.querySelector('#bi-btn-fav').addEventListener('click', (ev) => {
+        const id = uiPrefs.selectedRecipeId;
+        if (!id) return;
+        const set = new Set(uiPrefs.favorites || []);
+        if (set.has(id)) set.delete(id);
+        else set.add(id);
+        uiPrefs.favorites = Array.from(set);
+        ev.currentTarget.classList.toggle('active', set.has(id));
+        savePrefs(uiPrefs);
+        populateCraftSelect();
+      });
+
+      const qtyInput = panelEl.querySelector('#bi-qty-input');
+      const applyQty = (q) => {
+        uiPrefs.targetQty = Math.max(1, Math.min(100000, Math.floor(Number(q) || 1)));
+        qtyInput.value = uiPrefs.targetQty;
+        savePrefs(uiPrefs);
+        renderCraftResultOnly();
+      };
+      qtyInput.addEventListener('change', () => applyQty(qtyInput.value));
+      panelEl.querySelector('#bi-qty-dec').addEventListener('click', () => applyQty((uiPrefs.targetQty || 1) - 1));
+      panelEl.querySelector('#bi-qty-inc').addEventListener('click', () => applyQty((uiPrefs.targetQty || 1) + 1));
+      panelEl.querySelectorAll('.bi-qty-preset').forEach((b) => {
+        b.addEventListener('click', () => applyQty(b.dataset.q));
+      });
+      panelEl.querySelector('#bi-qty-max').addEventListener('click', () => {
+        const est = getActiveRecord()?.parsed;
+        if (!est) return;
+        const st = collectStock(est, uiPrefs.sources).totals;
+        const m = computeMaxCraftable(uiPrefs.selectedRecipeId, st);
+        applyQty(Math.max(1, m));
+      });
+
+      panelEl.querySelectorAll('[data-src]').forEach((chk) => {
+        chk.addEventListener('change', () => {
+          uiPrefs.sources[chk.dataset.src] = chk.checked;
+          savePrefs(uiPrefs);
+          renderCraftResultOnly();
+        });
+      });
+
+      function applyRawToRecord(accId, accName, rawTxt, forceApply) {
+        if (!accId || !rawTxt) return;
+        let rec = accountStates.get(accId);
+        if (!rec) {
+          rec = { name: accName || 'Conta', raw: null, latestRaw: null, parsed: null, pending: false };
+          accountStates.set(accId, rec);
+        }
+        if (accName) rec.name = accName;
+        rec.latestRaw = rawTxt;
+
+        try {
+          const obj = JSON.parse(rawTxt);
+          const est = obj && obj.estado ? obj.estado : obj;
+          if (!est || typeof est !== 'object') return;
+          updateSessionMetrics(est);
+
+          const isFirst = !rec.parsed;
+          const isCurrent = accId === activeIdleNavAccountId;
+          if (!uiPrefs.onDemand || forceApply || isFirst || !isCurrent) {
+            rec.raw = rawTxt;
+            rec.parsed = est;
+            rec.pending = false;
+            if (isCurrent) renderVisibleUi();
+          } else {
+            rec.pending = true;
+            if (isCurrent) updateStatusBadges();
+          }
+        } catch (_) {}
+      }
+
+      if (window.chrome && window.chrome.webview) {
+        window.chrome.webview.addEventListener('message', (ev) => {
+          const msg = ev.data;
+          if (!msg || typeof msg !== 'object') return;
+          if (msg.type === 'select_account') {
+            activeIdleNavAccountId = msg.accountId || null;
+            activeIdleNavAccountName = msg.accountName || 'BlockIdle';
+            if (msg.raw) {
+              applyRawToRecord(activeIdleNavAccountId, activeIdleNavAccountName, msg.raw, true);
+            }
+            renderVisibleUi();
+          } else if (msg.type === 'estado') {
+            applyRawToRecord(msg.accountId, msg.accountName, msg.raw, false);
+          } else if (msg.type === 'catalog') {
+            if (applyCatalogPayload(msg, msg.source || 'live')) {
+              renderVisibleUi();
+            }
+          }
+        });
+      }
+
+      renderVisibleUi();
+    })();
+  </script>
+</body>
+</html>

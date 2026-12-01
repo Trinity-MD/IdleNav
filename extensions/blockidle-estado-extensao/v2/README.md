@@ -1,6 +1,10 @@
-# BlockIdle - Métricas & Craft (v2.0.1)
+# BlockIdle - Métricas & Craft (v2.1.0)
 
 Extensão de leitura passiva (`/api/estado`) para BlockIdle, mantendo a `v1` preservada em `../old/v1/`.
+
+## Modo Ponte IdleNav vs Standalone
+- **Dentro do IdleNav (`window.chrome.webview.postMessage`):** atua exclusivamente como ponte passiva em segundo plano — **não desenha nenhum overlay sobre a tela do jogo**; envia `/api/estado` e o catálogo ao vivo para o painel nativo acoplado na coluna lateral direita do IdleNav (embaixo ou ao lado do Inspetor, acompanhando a conta selecionada).
+- **Em navegadores comuns (Chrome/Edge):** renderiza o painel lateral retrátil + Mini-HUD diretamente na página.
 
 ## Recursos
 - **Painel lateral retrátil (estilo Inspetor IdleNav):** exibe **Métricas** e **Craft** divididos verticalmente (`50/50`) ou em tela cheia quando um dos dois é ocultado.

@@ -379,6 +379,8 @@ pub struct AppConfig {
     pub layout_mode: LayoutMode,
     pub sidebar_visible: bool,
     pub inspector_visible: bool,
+    #[serde(default = "default_true")]
+    pub game_panel_visible: bool,
     pub minimize_to_tray: bool,
     pub minimize_to_tray_on_close: bool,
     pub periodic_gc_enabled: bool,
@@ -421,6 +423,7 @@ impl Default for AppConfig {
             layout_mode: LayoutMode::Grid,
             sidebar_visible: true,
             inspector_visible: true,
+            game_panel_visible: true,
             minimize_to_tray: true,
             minimize_to_tray_on_close: false,
             periodic_gc_enabled: true,

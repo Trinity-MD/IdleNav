@@ -11,8 +11,9 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Controller2, ICoreWebView2Environment, ICoreWebView2Environment10,
     ICoreWebView2Environment13, ICoreWebView2Environment8, ICoreWebView2EnvironmentOptions,
     ICoreWebView2FrameInfo2, ICoreWebView2Profile7, ICoreWebView2_13, ICoreWebView2_20,
-    ICoreWebView2_8, COREWEBVIEW2_COLOR, COREWEBVIEW2_FRAME_KIND,
-    COREWEBVIEW2_FRAME_KIND_MAIN_FRAME, COREWEBVIEW2_PROCESS_FAILED_KIND,
+    ICoreWebView2_3, ICoreWebView2_8, COREWEBVIEW2_COLOR, COREWEBVIEW2_FRAME_KIND,
+    COREWEBVIEW2_FRAME_KIND_MAIN_FRAME, COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
+    COREWEBVIEW2_PROCESS_FAILED_KIND,
     COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
@@ -30,6 +31,7 @@ use webview2_com::{
     FocusChangedEventHandler, GetProcessExtendedInfosCompletedHandler,
     NavigationCompletedEventHandler, ProcessFailedEventHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
+    WebMessageReceivedEventHandler,
 };
 use windows::Win32::Foundation::{COLORREF, E_FAIL, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::CreateSolidBrush;
@@ -38,14 +40,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
     GetWindowLongPtrW, GetWindowRect, IsWindow, LoadCursorW, PostMessageW, RegisterClassExW,
     SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW, CW_USEDEFAULT,
-    GWLP_USERDATA, HWND_BOTTOM, HWND_TOP, IDC_ARROW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOW,
-    WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_NCCREATE, WM_NCDESTROY, WM_SIZE, WNDCLASSEXW,
+    GWLP_USERDATA, HWND_BOTTOM, HWND_TOP, IDC_ARROW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
+    SW_SHOW, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_NCCREATE, WM_NCDESTROY, WM_SIZE, WNDCLASSEXW,
     WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows_core::{Interface, PCWSTR, PWSTR};
 
 use crate::config::{
-    ensure_app_dirs, parse_extension_manifest, webview_data_dir, ExtensionConfig,
+    app_data_dir, ensure_app_dirs, parse_extension_manifest, webview_data_dir, ExtensionConfig,
 };
 use crate::monitor::{WebViewProcInfo, WebViewProcKind, WebViewProcessSnapshot};
 use crate::state::LoadedExtensionInfo;
@@ -67,6 +69,9 @@ const DARK_BG_WEBVIEW: COREWEBVIEW2_COLOR = COREWEBVIEW2_COLOR {
 };
 
 const KEEP_ALIVE_SCRIPT: &str = include_str!("keep_alive.js");
+const PANEL_HTML: &str = include_str!("blockidle_panel.html");
+const PANEL_CATALOG_JS: &str =
+    include_str!("../extensions/blockidle-estado-extensao/v2/catalog_fallback.js");
 
 static REGISTER_CLASSES_ONCE: Once = Once::new();
 
@@ -107,6 +112,12 @@ pub enum WebViewEvent {
     AccountLostFocus {
         account_id: String,
     },
+    AccountWebMessage {
+        account_id: String,
+        payload: String,
+    },
+    GamePanelReady,
+    GamePanelCloseRequested,
     ProcessSnapshot(WebViewProcessSnapshot),
 }
 
@@ -153,6 +164,7 @@ struct AccountRuntimeEntry {
     nav_completed_token: Option<i64>,
     got_focus_token: Option<i64>,
     lost_focus_token: Option<i64>,
+    web_message_token: Option<i64>,
     target_fps: Rc<Cell<u32>>,
     zoom_pct: Rc<Cell<u32>>,
     render_quality_height: Rc<Cell<u32>>,
@@ -190,6 +202,13 @@ pub struct WebViewManager {
     configured_extensions: Rc<RefCell<Vec<ExtensionConfig>>>,
     ext_path_to_id: Rc<RefCell<HashMap<String, String>>>,
     extension_popups: Rc<RefCell<Vec<isize>>>,
+    panel_container_hwnd: Option<HWND>,
+    panel_controller: Rc<RefCell<Option<ICoreWebView2Controller>>>,
+    panel_webview: Rc<RefCell<Option<ICoreWebView2>>>,
+    panel_ready: Rc<Cell<bool>>,
+    panel_creating: Rc<Cell<bool>>,
+    panel_rect: Rc<Cell<Rect>>,
+    panel_visible: Rc<Cell<bool>>,
     next_generation: u64,
 }
 
@@ -204,6 +223,13 @@ impl WebViewManager {
             configured_extensions: Rc::new(RefCell::new(extensions)),
             ext_path_to_id: Rc::new(RefCell::new(HashMap::new())),
             extension_popups: Rc::new(RefCell::new(Vec::new())),
+            panel_container_hwnd: None,
+            panel_controller: Rc::new(RefCell::new(None)),
+            panel_webview: Rc::new(RefCell::new(None)),
+            panel_ready: Rc::new(Cell::new(false)),
+            panel_creating: Rc::new(Cell::new(false)),
+            panel_rect: Rc::new(Cell::new(Rect::default())),
+            panel_visible: Rc::new(Cell::new(false)),
             next_generation: 1,
         }
     }
@@ -312,6 +338,7 @@ impl WebViewManager {
                     nav_completed_token: None,
                     got_focus_token: None,
                     lost_focus_token: None,
+                    web_message_token: None,
                     target_fps: Rc::clone(&target_fps_cell),
                     zoom_pct: Rc::clone(&zoom_pct_cell),
                     render_quality_height: Rc::clone(&quality_height_cell),
@@ -1117,7 +1144,262 @@ impl WebViewManager {
         }
     }
 
+    pub fn post_game_panel_message(&self, json_payload: &str) {
+        if !self.panel_ready.get() {
+            return;
+        }
+        let wv_opt = self.panel_webview.borrow().clone();
+        if let Some(wv) = wv_opt {
+            let msg_w = to_wide(json_payload);
+            unsafe {
+                let _ = wv.PostWebMessageAsJson(PCWSTR(msg_w.as_ptr()));
+            }
+        }
+    }
+
+    pub fn sync_game_panel(&mut self, rect: Rect, visible: bool) {
+        self.panel_rect.set(rect);
+        self.panel_visible.set(visible);
+
+        if let Some(hwnd) = self.panel_container_hwnd {
+            if unsafe { IsWindow(Some(hwnd)).as_bool() } {
+                if visible && !rect.is_empty() {
+                    let w = rect.w.max(1);
+                    let h = rect.h.max(1);
+                    unsafe {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            Some(HWND_TOP),
+                            rect.x,
+                            rect.y,
+                            w,
+                            h,
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        );
+                    }
+                    if let Some(ctrl) = self.panel_controller.borrow().as_ref() {
+                        unsafe {
+                            let _ = ctrl.SetBounds(RECT {
+                                left: 0,
+                                top: 0,
+                                right: w,
+                                bottom: h,
+                            });
+                            let _ = ctrl.NotifyParentWindowPositionChanged();
+                            let _ = ctrl.SetIsVisible(true);
+                        }
+                    }
+                } else {
+                    if let Some(ctrl) = self.panel_controller.borrow().as_ref() {
+                        unsafe {
+                            let _ = ctrl.SetIsVisible(false);
+                        }
+                    }
+                    unsafe {
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                    }
+                }
+            }
+            return;
+        }
+
+        if !visible || rect.is_empty() || self.panel_creating.get() {
+            return;
+        }
+        let Some(env) = self.env.borrow().clone() else {
+            return;
+        };
+        let Ok(env10) = env.cast::<ICoreWebView2Environment10>() else {
+            return;
+        };
+
+        let _ = ensure_app_dirs();
+        let panel_dir = app_data_dir().join("panel");
+        if std::fs::create_dir_all(&panel_dir).is_err() {
+            return;
+        }
+        if std::fs::write(panel_dir.join("panel.html"), PANEL_HTML).is_err() {
+            return;
+        }
+        if std::fs::write(panel_dir.join("catalog_fallback.js"), PANEL_CATALOG_JS).is_err() {
+            return;
+        }
+
+        let class_w = to_wide(CONTAINER_CLASS_NAME);
+        let hinstance = current_hinstance();
+        let Ok(panel_hwnd) = (unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                PCWSTR(class_w.as_ptr()),
+                PCWSTR::null(),
+                WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | WS_VISIBLE,
+                rect.x,
+                rect.y,
+                rect.w.max(1),
+                rect.h.max(1),
+                Some(self.main_hwnd),
+                None,
+                Some(hinstance),
+                None,
+            )
+        }) else {
+            return;
+        };
+
+        let Ok(ctrl_opts) = (unsafe { env10.CreateCoreWebView2ControllerOptions() }) else {
+            unsafe {
+                let _ = DestroyWindow(panel_hwnd);
+            }
+            return;
+        };
+        let profile_w = to_wide("idlenav_panel");
+        if unsafe { ctrl_opts.SetProfileName(PCWSTR(profile_w.as_ptr())) }.is_err() {
+            unsafe {
+                let _ = DestroyWindow(panel_hwnd);
+            }
+            return;
+        }
+
+        self.panel_container_hwnd = Some(panel_hwnd);
+        self.panel_creating.set(true);
+
+        let panel_ctrl_cell = Rc::clone(&self.panel_controller);
+        let panel_wv_cell = Rc::clone(&self.panel_webview);
+        let panel_ready_cell = Rc::clone(&self.panel_ready);
+        let panel_creating_cell = Rc::clone(&self.panel_creating);
+        let panel_rect_cell = Rc::clone(&self.panel_rect);
+        let panel_vis_cell = Rc::clone(&self.panel_visible);
+        let events = self.events.clone();
+        let panel_dir_str = panel_dir.to_string_lossy().to_string();
+
+        let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+            move |res, ctrl_opt| {
+                panel_creating_cell.set(false);
+                if res.is_err() {
+                    return Ok(());
+                }
+                let Some(ctrl) = ctrl_opt else {
+                    return Ok(());
+                };
+                if !unsafe { IsWindow(Some(panel_hwnd)).as_bool() } {
+                    unsafe {
+                        let _ = ctrl.Close();
+                    }
+                    return Ok(());
+                }
+
+                if let Ok(ctrl2) = ctrl.cast::<ICoreWebView2Controller2>() {
+                    unsafe {
+                        let _ = ctrl2.SetDefaultBackgroundColor(DARK_BG_WEBVIEW);
+                    }
+                }
+
+                let cur_rect = panel_rect_cell.get();
+                let cur_vis = panel_vis_cell.get() && !cur_rect.is_empty();
+                unsafe {
+                    let _ = ctrl.SetBounds(RECT {
+                        left: 0,
+                        top: 0,
+                        right: cur_rect.w.max(1),
+                        bottom: cur_rect.h.max(1),
+                    });
+                    let _ = ctrl.SetIsVisible(cur_vis);
+                    let _ = ShowWindow(panel_hwnd, if cur_vis { SW_SHOW } else { SW_HIDE });
+                }
+
+                let Ok(wv) = (unsafe { ctrl.CoreWebView2() }) else {
+                    unsafe {
+                        let _ = ctrl.Close();
+                    }
+                    return Ok(());
+                };
+                if let Ok(settings) = unsafe { wv.Settings() } {
+                    unsafe {
+                        let _ = settings.SetIsStatusBarEnabled(false);
+                    }
+                }
+
+                if let Ok(wv3) = wv.cast::<ICoreWebView2_3>() {
+                    let host_w = to_wide("idlenav.local");
+                    let dir_w = to_wide(&panel_dir_str);
+                    unsafe {
+                        let _ = wv3.SetVirtualHostNameToFolderMapping(
+                            PCWSTR(host_w.as_ptr()),
+                            PCWSTR(dir_w.as_ptr()),
+                            COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
+                        );
+                    }
+                }
+
+                let mut msg_token = 0i64;
+                let msg_events = events.clone();
+                let msg_handler = WebMessageReceivedEventHandler::create(Box::new(
+                    move |_wv_opt, args_opt| {
+                        if let Some(args) = args_opt {
+                            let mut pw = PWSTR::null();
+                            if unsafe { args.TryGetWebMessageAsString(&mut pw) }.is_ok() {
+                                let txt = take_pwstr(pw);
+                                if txt.contains("bi_panel_close") {
+                                    msg_events.emit(WebViewEvent::GamePanelCloseRequested);
+                                }
+                            }
+                        }
+                        Ok(())
+                    },
+                ));
+                let _ = unsafe { wv.add_WebMessageReceived(&msg_handler, &mut msg_token) };
+
+                let mut nav_token = 0i64;
+                let nav_ready = Rc::clone(&panel_ready_cell);
+                let nav_events = events.clone();
+                let nav_handler = NavigationCompletedEventHandler::create(Box::new(
+                    move |_wv_opt, _args| {
+                        nav_ready.set(true);
+                        nav_events.emit(WebViewEvent::GamePanelReady);
+                        Ok(())
+                    },
+                ));
+                let _ = unsafe { wv.add_NavigationCompleted(&nav_handler, &mut nav_token) };
+
+                *panel_ctrl_cell.borrow_mut() = Some(ctrl);
+                *panel_wv_cell.borrow_mut() = Some(wv.clone());
+
+                let url_w = to_wide("https://idlenav.local/panel.html");
+                unsafe {
+                    let _ = wv.Navigate(PCWSTR(url_w.as_ptr()));
+                }
+                Ok(())
+            },
+        ));
+
+        if unsafe { env10.CreateCoreWebView2ControllerWithOptions(panel_hwnd, &ctrl_opts, &handler) }
+            .is_err()
+        {
+            self.panel_creating.set(false);
+            self.panel_container_hwnd = None;
+            unsafe {
+                let _ = DestroyWindow(panel_hwnd);
+            }
+        }
+    }
+
     pub fn close_all(&mut self) {
+        if let Some(ctrl) = self.panel_controller.borrow_mut().take() {
+            unsafe {
+                let _ = ctrl.Close();
+            }
+        }
+        *self.panel_webview.borrow_mut() = None;
+        self.panel_ready.set(false);
+        self.panel_creating.set(false);
+        if let Some(hwnd) = self.panel_container_hwnd.take() {
+            if !hwnd.0.is_null() && unsafe { IsWindow(Some(hwnd)).as_bool() } {
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+            }
+        }
+
         let entries: Vec<AccountRuntimeEntry> = {
             let mut map = self.accounts.borrow_mut();
             map.drain().map(|(_, v)| v).collect()
@@ -1353,6 +1635,34 @@ fn on_account_controller_created(
     }));
     let lost_ok = unsafe { ctrl.add_LostFocus(&lost_handler, &mut lost_token) }.is_ok();
 
+    let mut msg_token = 0i64;
+    let msg_acc_id = account_id.to_string();
+    let msg_accounts = Rc::clone(accounts);
+    let msg_events = events.clone();
+    let msg_handler = WebMessageReceivedEventHandler::create(Box::new(move |_wv_opt, args_opt| {
+        let is_current = msg_accounts
+            .borrow()
+            .get(&msg_acc_id)
+            .is_some_and(|e| e.generation == generation);
+        if !is_current {
+            return Ok(());
+        }
+        if let Some(args) = args_opt {
+            let mut pw = PWSTR::null();
+            if unsafe { args.TryGetWebMessageAsString(&mut pw) }.is_ok() {
+                let payload = take_pwstr(pw);
+                if payload.starts_with("{\"type\":\"bi_") {
+                    msg_events.emit(WebViewEvent::AccountWebMessage {
+                        account_id: msg_acc_id.clone(),
+                        payload,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }));
+    let msg_ok = unsafe { webview.add_WebMessageReceived(&msg_handler, &mut msg_token) }.is_ok();
+
     let frame_id = webview.cast::<ICoreWebView2_20>().ok().and_then(|wv20| {
         let mut fid = 0u32;
         unsafe { wv20.FrameId(&mut fid).ok().map(|_| fid) }
@@ -1402,6 +1712,7 @@ fn on_account_controller_created(
         entry.nav_completed_token = if nav_ok { Some(nav_token) } else { None };
         entry.got_focus_token = if focus_ok { Some(focus_token) } else { None };
         entry.lost_focus_token = if lost_ok { Some(lost_token) } else { None };
+        entry.web_message_token = if msg_ok { Some(msg_token) } else { None };
         (
             entry.target_fps.get(),
             entry.render_quality_height.get(),
@@ -1675,6 +1986,11 @@ fn cleanup_account_entry(entry: AccountRuntimeEntry, main_hwnd: HWND) {
     if let (Some(wv), Some(token)) = (entry.webview.as_ref(), entry.nav_completed_token) {
         unsafe {
             let _ = wv.remove_NavigationCompleted(token);
+        }
+    }
+    if let (Some(wv), Some(token)) = (entry.webview.as_ref(), entry.web_message_token) {
+        unsafe {
+            let _ = wv.remove_WebMessageReceived(token);
         }
     }
 

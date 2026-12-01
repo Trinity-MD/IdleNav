@@ -455,6 +455,22 @@ impl UiRenderer {
             );
         }
         self.inspector_clip_bounds = None;
+        if !layout.game_panel_rect.is_empty() {
+            self.fill_rect(layout.game_panel_rect, &self.brushes.panel_bg);
+            self.draw_v_line(
+                layout.game_panel_rect.x as f32 + 0.5,
+                layout.game_panel_rect.y as f32,
+                layout.game_panel_rect.bottom() as f32,
+            );
+            if !layout.inspector_rect.is_empty() {
+                let sep_y = layout.inspector_rect.bottom() as f32 + 1.5;
+                self.draw_h_line(
+                    layout.game_panel_rect.x as f32,
+                    layout.game_panel_rect.right() as f32,
+                    sep_y,
+                );
+            }
+        }
         if !layout.status_bar_rect.is_empty() {
             self.draw_status_bar(layout.status_bar_rect, config, global);
         }
@@ -497,7 +513,7 @@ impl UiRenderer {
         } else {
             "UI: Man"
         };
-        let right_btns: [(&str, i32, UiAction, bool, &str); 4] = [
+        let right_btns: [(&str, i32, UiAction, bool, &str); 5] = [
             (
                 "Bandeja",
                 58,
@@ -511,6 +527,13 @@ impl UiRenderer {
                 UiAction::ToggleInspector,
                 config.inspector_visible,
                 "Mostrar/ocultar painel inspetor (Ctrl+I)",
+            ),
+            (
+                "BlockIdle",
+                62,
+                UiAction::ToggleGamePanel,
+                config.game_panel_visible,
+                "Mostrar/ocultar painel BlockIdle (Ctrl+M)",
             ),
             (
                 "Contas",

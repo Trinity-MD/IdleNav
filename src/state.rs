@@ -197,6 +197,7 @@ pub enum UiAction {
     SetLayoutMode(LayoutMode),
     ToggleSidebar,
     ToggleInspector,
+    ToggleGamePanel,
     SwitchInspectorTab(InspectorTab),
     AddExtensionFolder,
     RemoveExtension(String),

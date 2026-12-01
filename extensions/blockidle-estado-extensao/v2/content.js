@@ -1044,8 +1044,38 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 5. Fetch Passivo + Fluxo Sob Demanda
+  // 5. Fetch Passivo + Ponte IdleNav (sem overlay sobre o jogo) / Sob Demanda
   // ---------------------------------------------------------------------------
+  const isIdleNavHost = Boolean(
+    hasWindow
+    && window.chrome
+    && window.chrome.webview
+    && typeof window.chrome.webview.postMessage === 'function'
+  );
+  let sentLiveCatalogToHost = false;
+
+  function sendToIdleNavHost(msgObj) {
+    if (!isIdleNavHost) return;
+    try {
+      window.chrome.webview.postMessage(JSON.stringify(msgObj));
+    } catch (_) {}
+  }
+
+  function pushLiveCatalogToHost() {
+    if (!isIdleNavHost || sentLiveCatalogToHost) return;
+    ensureCatalogLoaded().then((ok) => {
+      if (ok && !sentLiveCatalogToHost) {
+        sentLiveCatalogToHost = true;
+        sendToIdleNavHost({
+          type: 'bi_catalog',
+          source: catalogSource,
+          names: Object.fromEntries(catalogNames),
+          recipes: Array.from(catalogRecipes.values()),
+        });
+      }
+    });
+  }
+
   function aplicarNovoEstado(txt) {
     if (!txt) return false;
     try {
@@ -1077,12 +1107,17 @@
           resposta.clone().text().then((txt) => {
             if (txt && txt.includes('"estado"')) {
               ultimoEstadoRaw = txt;
-              const isFirst = !ultimoEstado;
-              if (!uiPrefs.onDemand || isFirst) {
-                aplicarNovoEstado(txt);
+              if (isIdleNavHost) {
+                sendToIdleNavHost({ type: 'bi_estado', raw: txt });
+                pushLiveCatalogToHost();
               } else {
-                hasPendingStateInOnDemand = true;
-                atualizarBadgeSobDemanda();
+                const isFirst = !ultimoEstado;
+                if (!uiPrefs.onDemand || isFirst) {
+                  aplicarNovoEstado(txt);
+                } else {
+                  hasPendingStateInOnDemand = true;
+                  atualizarBadgeSobDemanda();
+                }
               }
             }
           }).catch(() => {});
@@ -1754,6 +1789,10 @@
   }
 
   function mountUi() {
+    if (isIdleNavHost) {
+      pushLiveCatalogToHost();
+      return;
+    }
     if (rootEl || !hasDoc || !document.body) return;
 
     const styleEl = document.createElement('style');

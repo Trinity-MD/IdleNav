@@ -1,7 +1,7 @@
 use crate::config::LayoutMode;
 
 pub const SIDEBAR_WIDTH: i32 = 228;
-pub const INSPECTOR_WIDTH: i32 = 292;
+pub const INSPECTOR_WIDTH: i32 = 340;
 pub const TOP_BAR_HEIGHT: i32 = 38;
 pub const STATUS_BAR_HEIGHT: i32 = 26;
 pub const TILE_HEADER_HEIGHT: i32 = 28;
@@ -56,6 +56,7 @@ pub struct AppLayout {
     pub sidebar_rect: Rect,
     pub center_rect: Rect,
     pub inspector_rect: Rect,
+    pub game_panel_rect: Rect,
     pub status_bar_rect: Rect,
     pub tiles: Vec<TileLayout>,
 }
@@ -107,6 +108,7 @@ pub fn compute_layout(
     client_h: i32,
     sidebar_visible: bool,
     inspector_visible: bool,
+    game_panel_visible: bool,
     layout_mode: LayoutMode,
     visible_account_ids: &[String],
     focused_account_id: Option<&str>,
@@ -130,15 +132,30 @@ pub fn compute_layout(
     let sidebar_rect = Rect::new(0, top_h, sidebar_w, main_h);
 
     let rem_w = (w - sidebar_w).max(0);
-    let inspector_w = if inspector_visible {
+    let right_w = if inspector_visible || game_panel_visible {
         INSPECTOR_WIDTH.min(rem_w)
     } else {
         0
     };
-    let center_w = (rem_w - inspector_w).max(0);
+    let center_w = (rem_w - right_w).max(0);
 
     let center_rect = Rect::new(sidebar_w, top_h, center_w, main_h);
-    let inspector_rect = Rect::new(sidebar_w + center_w, top_h, inspector_w, main_h);
+    let right_x = sidebar_w + center_w;
+    let (inspector_rect, game_panel_rect) = match (inspector_visible, game_panel_visible) {
+        (true, true) => {
+            let gap = TILE_GAP.min(main_h);
+            let top_panel_h = (main_h - gap).max(0) / 2;
+            let bot_panel_y = top_h + top_panel_h + gap;
+            let bot_panel_h = (top_h + main_h - bot_panel_y).max(0);
+            (
+                Rect::new(right_x, top_h, right_w, top_panel_h),
+                Rect::new(right_x, bot_panel_y, right_w, bot_panel_h),
+            )
+        }
+        (true, false) => (Rect::new(right_x, top_h, right_w, main_h), Rect::default()),
+        (false, true) => (Rect::default(), Rect::new(right_x, top_h, right_w, main_h)),
+        (false, false) => (Rect::default(), Rect::default()),
+    };
 
     let mut tiles = Vec::with_capacity(visible_account_ids.len());
     if visible_account_ids.is_empty() || center_rect.is_empty() {
@@ -147,6 +164,7 @@ pub fn compute_layout(
             sidebar_rect,
             center_rect,
             inspector_rect,
+            game_panel_rect,
             status_bar_rect,
             tiles,
         };
@@ -194,6 +212,7 @@ pub fn compute_layout(
         sidebar_rect,
         center_rect,
         inspector_rect,
+        game_panel_rect,
         status_bar_rect,
         tiles,
     }
@@ -232,7 +251,7 @@ mod tests {
         let expected_center_h = ch - TOP_BAR_HEIGHT - STATUS_BAR_HEIGHT;
 
         // 1 account -> 1x1
-        let l1 = compute_layout(cw, ch, true, true, LayoutMode::Grid, &ids(1), None);
+        let l1 = compute_layout(cw, ch, true, true, false, LayoutMode::Grid, &ids(1), None);
         assert_eq!(l1.top_bar_rect, Rect::new(0, 0, cw, TOP_BAR_HEIGHT));
         assert_eq!(
             l1.center_rect,
@@ -253,7 +272,7 @@ mod tests {
         assert!(l1.tiles[0].is_top);
 
         // 2 accounts -> 2x1
-        let l2 = compute_layout(cw, ch, true, true, LayoutMode::Grid, &ids(2), None);
+        let l2 = compute_layout(cw, ch, true, true, false, LayoutMode::Grid, &ids(2), None);
         assert_eq!(l2.tiles.len(), 2);
         assert_eq!(l2.tiles[0].tile_rect.y, l2.tiles[1].tile_rect.y);
         assert_eq!(l2.tiles[0].tile_rect.h, expected_center_h);
@@ -261,21 +280,21 @@ mod tests {
         assert_eq!(l2.tiles[1].tile_rect.right(), l2.center_rect.right());
 
         // 3 accounts -> 2x2
-        let l3 = compute_layout(cw, ch, true, true, LayoutMode::Grid, &ids(3), None);
+        let l3 = compute_layout(cw, ch, true, true, false, LayoutMode::Grid, &ids(3), None);
         assert_eq!(l3.tiles.len(), 3);
         assert_eq!(l3.tiles[2].tile_rect.x, l3.tiles[0].tile_rect.x);
         assert_eq!(l3.tiles[2].tile_rect.y - l3.tiles[0].tile_rect.bottom(), TILE_GAP);
         assert!(l3.tiles.iter().all(|t| t.is_top && !t.webview_rect.is_empty()));
 
         // 4 accounts -> 2x2
-        let l4 = compute_layout(cw, ch, true, true, LayoutMode::Grid, &ids(4), None);
+        let l4 = compute_layout(cw, ch, true, true, false, LayoutMode::Grid, &ids(4), None);
         assert_eq!(l4.tiles.len(), 4);
         assert_eq!(l4.tiles[3].tile_rect.x, l4.tiles[1].tile_rect.x);
         assert_eq!(l4.tiles[3].tile_rect.y, l4.tiles[2].tile_rect.y);
         assert_eq!(l4.tiles[3].tile_rect.bottom(), l4.center_rect.bottom());
 
         // 6 accounts -> 3x2
-        let l6 = compute_layout(cw, ch, true, true, LayoutMode::Grid, &ids(6), None);
+        let l6 = compute_layout(cw, ch, true, true, false, LayoutMode::Grid, &ids(6), None);
         assert_eq!(l6.tiles.len(), 6);
         // Row 0 has tiles 0, 1, 2
         assert_eq!(l6.tiles[0].tile_rect.y, TOP_BAR_HEIGHT);
@@ -292,7 +311,16 @@ mod tests {
     #[test]
     fn focus_mode_keeps_background_webviews_non_zero_and_bottom_z() {
         let list = ids(4);
-        let layout = compute_layout(1400, 800, true, true, LayoutMode::Focus, &list, Some("acc_3"));
+        let layout = compute_layout(
+            1400,
+            800,
+            true,
+            true,
+            false,
+            LayoutMode::Focus,
+            &list,
+            Some("acc_3"),
+        );
         assert_eq!(layout.tiles.len(), 4);
 
         for (i, tile) in layout.tiles.iter().enumerate() {
@@ -305,20 +333,47 @@ mod tests {
         }
 
         // Fallback to first account when focused_account_id is None or missing
-        let fallback_none = compute_layout(1400, 800, true, true, LayoutMode::Focus, &list, None);
+        let fallback_none = compute_layout(
+            1400,
+            800,
+            true,
+            true,
+            false,
+            LayoutMode::Focus,
+            &list,
+            None,
+        );
         assert!(fallback_none.tiles[0].is_top);
         assert!(!fallback_none.tiles[1].is_top);
 
-        let fallback_unknown =
-            compute_layout(1400, 800, true, true, LayoutMode::Focus, &list, Some("nope"));
+        let fallback_unknown = compute_layout(
+            1400,
+            800,
+            true,
+            true,
+            false,
+            LayoutMode::Focus,
+            &list,
+            Some("nope"),
+        );
         assert!(fallback_unknown.tiles[0].is_top);
         assert_eq!(fallback_unknown.tiles.iter().filter(|t| t.is_top).count(), 1);
     }
 
     #[test]
     fn columns_mode_distributes_full_height_columns() {
-        let layout = compute_layout(1200, 700, true, false, LayoutMode::Columns, &ids(3), None);
+        let layout = compute_layout(
+            1200,
+            700,
+            true,
+            false,
+            false,
+            LayoutMode::Columns,
+            &ids(3),
+            None,
+        );
         assert!(layout.inspector_rect.is_empty());
+        assert!(layout.game_panel_rect.is_empty());
         assert_eq!(layout.tiles.len(), 3);
         for (i, tile) in layout.tiles.iter().enumerate() {
             assert!(tile.is_top);
@@ -333,9 +388,10 @@ mod tests {
 
     #[test]
     fn collapsed_sidebar_and_inspector_expand_center() {
-        let layout = compute_layout(1000, 600, false, false, LayoutMode::Grid, &ids(1), None);
+        let layout = compute_layout(1000, 600, false, false, false, LayoutMode::Grid, &ids(1), None);
         assert!(layout.sidebar_rect.is_empty());
         assert!(layout.inspector_rect.is_empty());
+        assert!(layout.game_panel_rect.is_empty());
         assert_eq!(
             layout.center_rect,
             Rect::new(0, TOP_BAR_HEIGHT, 1000, 600 - TOP_BAR_HEIGHT - STATUS_BAR_HEIGHT)
@@ -347,8 +403,47 @@ mod tests {
     }
 
     #[test]
+    fn right_panel_split_and_single_mode() {
+        let cw = 1500;
+        let ch = 900;
+        let main_h = ch - TOP_BAR_HEIGHT - STATUS_BAR_HEIGHT;
+
+        // Both visible -> stacked 50/50 outside center_rect
+        let both = compute_layout(cw, ch, true, true, true, LayoutMode::Grid, &ids(1), None);
+        assert_eq!(both.center_rect.right(), both.inspector_rect.x);
+        assert_eq!(both.inspector_rect.x, both.game_panel_rect.x);
+        assert_eq!(both.inspector_rect.w, INSPECTOR_WIDTH);
+        assert_eq!(both.game_panel_rect.w, INSPECTOR_WIDTH);
+        assert_eq!(
+            both.game_panel_rect.y - both.inspector_rect.bottom(),
+            TILE_GAP
+        );
+        assert_eq!(both.game_panel_rect.bottom(), TOP_BAR_HEIGHT + main_h);
+
+        // Only inspector -> full height
+        let only_insp =
+            compute_layout(cw, ch, true, true, false, LayoutMode::Grid, &ids(1), None);
+        assert_eq!(only_insp.inspector_rect.h, main_h);
+        assert!(only_insp.game_panel_rect.is_empty());
+
+        // Only game panel -> full height
+        let only_game =
+            compute_layout(cw, ch, true, false, true, LayoutMode::Grid, &ids(1), None);
+        assert!(only_game.inspector_rect.is_empty());
+        assert_eq!(only_game.game_panel_rect.h, main_h);
+        assert_eq!(only_game.game_panel_rect.w, INSPECTOR_WIDTH);
+
+        // Neither -> center expands
+        let neither =
+            compute_layout(cw, ch, true, false, false, LayoutMode::Grid, &ids(1), None);
+        assert!(neither.inspector_rect.is_empty());
+        assert!(neither.game_panel_rect.is_empty());
+        assert_eq!(neither.center_rect.w, cw - SIDEBAR_WIDTH);
+    }
+
+    #[test]
     fn zero_or_tiny_window_does_not_underflow() {
-        let layout = compute_layout(0, 0, true, true, LayoutMode::Grid, &ids(3), None);
+        let layout = compute_layout(0, 0, true, true, true, LayoutMode::Grid, &ids(3), None);
         assert!(layout.center_rect.is_empty());
         assert!(layout.tiles.is_empty());
     }
