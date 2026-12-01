@@ -4,7 +4,7 @@ version = "1.0.0"
 edition = "2021"
 license = "MIT"
 description = "Lightweight native Windows multi-account browser for WebGL/idle games"
-repository = "https://github.com/Trinity-DS/IdleNav"
+repository = "https://github.com/Trinity-MD/IdleNav"
 
 [[bin]]
 name = "idlenav"

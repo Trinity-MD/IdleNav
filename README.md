@@ -1,6 +1,6 @@
 # IdleNav
 
-[![Release](https://img.shields.io/github/v/release/Trinity-DS/IdleNav?color=6d5efc&label=Release)](https://github.com/Trinity-DS/IdleNav/releases/latest)
+[![Release](https://img.shields.io/github/v/release/Trinity-MD/IdleNav?color=6d5efc&label=Release)](https://github.com/Trinity-MD/IdleNav/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Platform: Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6)](#download)
 [![Built with Rust + WebView2](https://img.shields.io/badge/Rust-Win32%20%2B%20Direct2D%20%2B%20WebView2-orange)](#arquitetura)
@@ -11,7 +11,7 @@ Navegador multi-conta **nativo e ultraleve para Windows**, escrito em **Rust** (
 
 ## Download
 
-Acesse a página oficial de [**GitHub Releases**](https://github.com/Trinity-DS/IdleNav/releases/latest) e escolha uma das opções prontas para usar (já incluem o executável + `WebView2Loader.dll` + extensão **BlockIdle v2.1.3** pré-configurada automaticamente):
+Acesse a página oficial de [**GitHub Releases**](https://github.com/Trinity-MD/IdleNav/releases/latest) e escolha uma das opções prontas para usar (já incluem o executável + `WebView2Loader.dll` + extensão **BlockIdle v2.1.3** pré-configurada automaticamente):
 
 | Pacote | Arquivo | Indicação |
 |---|---|---|
