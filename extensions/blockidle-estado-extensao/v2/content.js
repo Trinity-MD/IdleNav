@@ -104,6 +104,7 @@
   function buildCatalogFromModules(cat, sb, arm) {
     const names = new Map(Object.entries(FALLBACK_NAMES));
     const recipes = new Map();
+    const prices = new Map();
 
     const getName = (id) => {
       if (cat && typeof cat.nomeItem === 'function') {
@@ -123,6 +124,8 @@
     if (cat && cat.ITENS) {
       for (const [id, info] of Object.entries(cat.ITENS)) {
         if (info && info.nome) names.set(id, info.nome);
+        const p = Number(info && info.preco);
+        if (Number.isFinite(p) && p > 0) prices.set(id, p);
       }
     }
     if (sb && sb.FORJA_ITENS) {
@@ -408,11 +411,12 @@
       }
     }
 
-    return { names, recipes };
+    return { names, recipes, prices };
   }
 
   let catalogNames = new Map(Object.entries(FALLBACK_NAMES));
   let catalogRecipes = createFallbackRecipes();
+  let catalogPrices = new Map();
   let catalogLoadedFull = false;
   let catalogSource = 'minimal'; // 'minimal' | 'embedded' | 'live'
   let catalogLoadingPromise = null;
@@ -434,8 +438,16 @@
       }
     }
     if (recipes.size === 0) return false;
+    const prices = new Map();
+    if (stat.prices && typeof stat.prices === 'object') {
+      for (const [k, v] of Object.entries(stat.prices)) {
+        const p = Number(v);
+        if (k && Number.isFinite(p) && p > 0) prices.set(k, p);
+      }
+    }
     catalogNames = names;
     catalogRecipes = recipes;
+    catalogPrices = prices;
     catalogSource = 'embedded';
     return true;
   }
@@ -479,6 +491,7 @@
           const built = buildCatalogFromModules(cat, sb, arm);
           catalogNames = built.names;
           catalogRecipes = built.recipes;
+          catalogPrices = built.prices || new Map();
           catalogLoadedFull = true;
           catalogSource = 'live';
           return true;
@@ -1085,6 +1098,7 @@
           type: 'bi_catalog',
           source: catalogSource,
           names: Object.fromEntries(catalogNames),
+          prices: Object.fromEntries(catalogPrices),
           recipes: Array.from(catalogRecipes.values()),
         });
       }

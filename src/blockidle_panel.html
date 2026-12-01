@@ -212,6 +212,78 @@
       padding: 4px;
       border-bottom: 1px solid rgba(38,45,66,0.55);
       color: #CBD5E1;
+      vertical-align: top;
+    }
+    .bi-status-strip {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      margin-bottom: 6px;
+    }
+    .bi-mini-stat {
+      background: #161A25;
+      border: 1px solid #262D42;
+      border-radius: 5px;
+      padding: 4px 6px;
+    }
+    .bi-mini-lbl { font-size: 9.5px; color: #64748B; }
+    .bi-mini-val { font-size: 11px; font-weight: 700; color: #E2E8F0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .bi-area-badge {
+      display: inline-block;
+      background: rgba(34, 197, 94, 0.14);
+      border: 1px solid rgba(34, 197, 94, 0.4);
+      color: #4ADE80;
+      border-radius: 3px;
+      padding: 0 4px;
+      font-size: 9px;
+      font-weight: 600;
+    }
+    .bi-drop-chip {
+      display: inline-block;
+      background: #12151E;
+      border: 1px solid #262D42;
+      color: #CBD5E1;
+      border-radius: 3px;
+      padding: 1px 4px;
+      margin: 1px 2px 1px 0;
+      font-size: 9.5px;
+      white-space: nowrap;
+    }
+    .bi-drop-chip.tracked {
+      border-color: #38BDF8;
+      color: #7DD3FC;
+      background: rgba(56, 189, 248, 0.1);
+    }
+    .bi-icon-btn {
+      background: transparent;
+      border: 1px solid #262D42;
+      color: #94A3B8;
+      border-radius: 3px;
+      padding: 1px 3px;
+      font-size: 9.5px;
+      cursor: pointer;
+      line-height: 1.1;
+    }
+    .bi-icon-btn:hover { border-color: #6366F1; color: #F8FAFC; }
+    .bi-icon-btn.active { background: rgba(99, 102, 241, 0.25); border-color: #6366F1; color: #E0E7FF; }
+    .bi-wave-summary {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      background: #12151E;
+      border: 1px solid #262D42;
+      border-radius: 4px;
+      padding: 4px 6px;
+      margin-bottom: 5px;
+      font-size: 10px;
+      color: #94A3B8;
+    }
+    .bi-wave-summary b { color: #E2E8F0; }
+    .bi-kpi-sel {
+      font-size: 10px;
+      padding: 2px 4px;
+      margin-bottom: 3px;
+      font-weight: 600;
     }
   </style>
 </head>
@@ -234,7 +306,35 @@
 
       let catalogNames = new Map(Object.entries(FALLBACK_NAMES));
       let catalogRecipes = new Map();
+      let catalogPrices = new Map();
       let catalogSource = 'minimal';
+
+      const AREA_NAMES = {
+        tumba: 'Tumba Ardente',
+        end: 'The End',
+        masmorra: 'Masmorra',
+        catacumba: 'Catacumbas',
+        nether: 'Nether',
+        mina: 'Mina',
+        floresta: 'Floresta',
+        fazenda: 'Fazenda',
+        ilha: 'Ilha',
+        lago: 'Lago',
+        lava: 'Lava',
+        estufa: 'Estufa',
+        forja: 'Forja',
+        galatea: 'Galatea',
+        ruinas: 'Ruínas',
+        lobby: 'Lobby',
+        jardim: 'Jardim',
+        kuudra: 'Kuudra',
+      };
+
+      function areaLabel(raw) {
+        const k = String(raw || '').trim();
+        if (!k || k === '-') return '-';
+        return AREA_NAMES[k.toLowerCase()] || formatIdTitle(k);
+      }
 
       function formatIdTitle(id) {
         return String(id || '')
@@ -260,8 +360,16 @@
           }
         }
         if (recipes.size === 0) return false;
+        const prices = new Map();
+        if (stat.prices && typeof stat.prices === 'object') {
+          for (const [k, v] of Object.entries(stat.prices)) {
+            const p = Number(v);
+            if (k && Number.isFinite(p) && p > 0) prices.set(k, p);
+          }
+        }
         catalogNames = names;
         catalogRecipes = recipes;
+        catalogPrices = prices;
         catalogSource = sourceLabel || stat.source || 'embedded';
         return true;
       }
@@ -270,6 +378,25 @@
 
       function itemName(id) {
         return catalogNames.get(id) || formatIdTitle(id);
+      }
+
+      function itemPrice(id) {
+        return catalogPrices.get(id) || 0;
+      }
+
+      function findEnchantedFor(baseId) {
+        if (!baseId) return null;
+        const directId = 'ench_' + baseId;
+        const directRec = catalogRecipes.get(directId);
+        if (directRec && directRec.ingredients && directRec.ingredients[baseId] > 0) {
+          return { enchId: directId, ratio: Number(directRec.ingredients[baseId]) || 160 };
+        }
+        for (const r of catalogRecipes.values()) {
+          if (r.fonte === 'ENCANTADOS' && r.ingredients && r.ingredients[baseId] > 0) {
+            return { enchId: r.id, ratio: Number(r.ingredients[baseId]) || 160 };
+          }
+        }
+        return null;
       }
 
       function defaultSources() {
@@ -466,6 +593,11 @@
         showCraft: true,
         onDemand: false,
         period: 'session',
+        areaFilter: 'all',
+        trackedItemId: 'auto',
+        dropsSearch: '',
+        dropsOnlyPinned: false,
+        pinnedDrops: [],
         selectedRecipeId: 'hot_potato_book',
         targetQty: 1,
         categoryFilter: 'Todos',
@@ -484,6 +616,7 @@
             ...parsed,
             sources: { ...defaultSources(), ...(parsed.sources || {}) },
             favorites: Array.isArray(parsed.favorites) ? parsed.favorites : DEFAULT_PREFS.favorites,
+            pinnedDrops: Array.isArray(parsed.pinnedDrops) ? parsed.pinnedDrops : [],
           };
         } catch (_) {
           return { ...DEFAULT_PREFS };
@@ -543,16 +676,20 @@
         const rawCounts = snapshotRawCounts(estado);
         const xpTotal = sumSkillXp(estado);
         const goldTotal = totalGoldEarned(estado);
+        const killsTotal = Number(estado?.masmorra?.mortos) || 0;
         const waveNum = Number(estado?.masmorra?.onda) || 0;
+        const area = String(estado?.area || '-');
 
         return {
           accountId: String(estado?.id || 'conta'),
           startAt: now,
           lastTs: now,
-          lastArea: String(estado?.area || '-'),
+          lastArea: area,
           lastWaveNum: waveNum,
           lastWaveTs: now,
           lastWaveXp: xpTotal,
+          lastWaveGold: goldTotal,
+          lastWaveKills: killsTotal,
           lastWaveCounts: { ...rawCounts },
           baseCounts: { ...rawCounts },
           latestCounts: { ...rawCounts },
@@ -560,8 +697,10 @@
           latestXp: xpTotal,
           baseGold: goldTotal,
           latestGold: goldTotal,
+          latestKills: killsTotal,
+          areaStats: {},
           waves: [],
-          samples: [{ ts: now, xpTotal, goldTotal, counts: { ...rawCounts } }],
+          samples: [{ ts: now, area, xpTotal, goldTotal, killsTotal, counts: { ...rawCounts } }],
         };
       }
 
@@ -581,6 +720,10 @@
           if (saved) {
             const parsed = JSON.parse(saved);
             if (parsed && parsed.accountId === accId && parsed.baseCounts) {
+              if (!parsed.areaStats) parsed.areaStats = {};
+              if (parsed.lastWaveGold === undefined) parsed.lastWaveGold = parsed.latestGold || 0;
+              if (parsed.lastWaveKills === undefined) parsed.lastWaveKills = 0;
+              if (parsed.latestKills === undefined) parsed.latestKills = 0;
               gameSessions.set(accId, parsed);
               return parsed;
             }
@@ -613,29 +756,56 @@
         const curCounts = snapshotRawCounts(estado);
         const curXp = sumSkillXp(estado);
         const curGold = totalGoldEarned(estado);
+        const curKills = Number(estado.masmorra?.mortos) || 0;
         const curWave = Number(estado.masmorra?.onda) || 0;
         const curArea = String(estado.area || '-');
+
+        // Acumula deltas por area desde o ultimo tick
+        const tickDt = Math.max(0, Math.min(60000, now - (sess.lastTs || now)));
+        if (!sess.areaStats) sess.areaStats = {};
+        if (!sess.areaStats[curArea]) {
+          sess.areaStats[curArea] = { elapsedMs: 0, drops: {}, xpGained: 0, goldGained: 0, kills: 0, wavesCount: 0 };
+        }
+        const stArea = sess.areaStats[curArea];
+        stArea.elapsedMs += tickDt;
+        const tickDrops = computeDropsDelta(sess.latestCounts || {}, curCounts);
+        for (const [k, d] of Object.entries(tickDrops.drops)) {
+          stArea.drops[k] = (stArea.drops[k] || 0) + d;
+        }
+        if (curXp > (sess.latestXp || 0)) stArea.xpGained += curXp - sess.latestXp;
+        if (curGold > (sess.latestGold || 0)) stArea.goldGained += curGold - sess.latestGold;
+        if (curKills > (sess.latestKills || 0)) stArea.kills += curKills - sess.latestKills;
 
         if (curWave > sess.lastWaveNum && sess.lastWaveNum > 0) {
           const durationSec = Math.max(1, Math.round((now - sess.lastWaveTs) / 1000));
           const xpGain = Math.max(0, Math.round(curXp - sess.lastWaveXp));
+          const goldGain = Math.max(0, Math.round(curGold - (sess.lastWaveGold || curGold)));
+          const killsGain = curKills >= (sess.lastWaveKills || 0) ? curKills - (sess.lastWaveKills || 0) : curKills;
           const { drops, total } = computeDropsDelta(sess.lastWaveCounts, curCounts);
           const completedNum = curWave - 1;
+          stArea.wavesCount += 1;
           sess.waves.unshift({
             ts: now,
+            area: curArea,
             label: `Onda #${completedNum}`,
             durationSec,
             xpGain,
+            goldGain,
+            kills: killsGain,
             drops,
             totalDrops: total,
           });
-          if (sess.waves.length > 60) sess.waves.length = 60;
+          if (sess.waves.length > 80) sess.waves.length = 80;
           sess.lastWaveTs = now;
           sess.lastWaveXp = curXp;
+          sess.lastWaveGold = curGold;
+          sess.lastWaveKills = curKills;
           sess.lastWaveCounts = { ...curCounts };
         } else if (curWave !== sess.lastWaveNum) {
           sess.lastWaveTs = now;
           sess.lastWaveXp = curXp;
+          sess.lastWaveGold = curGold;
+          sess.lastWaveKills = curKills;
           sess.lastWaveCounts = { ...curCounts };
         }
 
@@ -645,10 +815,11 @@
         sess.latestCounts = { ...curCounts };
         sess.latestXp = curXp;
         sess.latestGold = curGold;
+        sess.latestKills = curKills;
 
         const lastSample = sess.samples[sess.samples.length - 1];
         if (!lastSample || now - lastSample.ts >= 10000) {
-          sess.samples.push({ ts: now, xpTotal: curXp, goldTotal: curGold, counts: { ...curCounts } });
+          sess.samples.push({ ts: now, area: curArea, xpTotal: curXp, goldTotal: curGold, killsTotal: curKills, counts: { ...curCounts } });
           const cutoff = now - 3700000;
           while (sess.samples.length > 2 && sess.samples[0].ts < cutoff) {
             sess.samples.shift();
@@ -670,60 +841,129 @@
         if (!sess) return null;
         const now = Number(estado.agora) || sess.lastTs || Date.now();
         const isHour = uiPrefs.period === 'hour';
+        const areaF = uiPrefs.areaFilter || 'all';
+        const areaKeys = Object.keys(sess.areaStats || {}).filter((k) => (sess.areaStats[k]?.elapsedMs || 0) > 0 || k === sess.lastArea);
+        const effAreaFilter = areaF !== 'all' && sess.areaStats && sess.areaStats[areaF] ? areaF : 'all';
 
-        let refTs = sess.startAt;
-        let refCounts = sess.baseCounts;
-        let refXp = sess.baseXp;
-        let refGold = sess.baseGold;
-        let wavesList = sess.waves;
+        let elapsedMs;
+        let xpGained;
+        let goldGained;
+        let killsGained = 0;
+        let dropsMap;
+        let dropsTotal = 0;
+        let wavesList = sess.waves || [];
 
-        if (isHour && sess.samples.length > 0) {
+        if (isHour) {
           const hourAgo = now - 3600000;
-          const sample = sess.samples.find((s) => s.ts >= hourAgo) || sess.samples[0];
-          refTs = sample.ts;
-          refCounts = sample.counts;
-          refXp = sample.xpTotal;
-          refGold = sample.goldTotal;
-          wavesList = sess.waves.filter((w) => w.ts >= hourAgo);
+          wavesList = wavesList.filter((w) => w.ts >= hourAgo);
+        }
+        if (effAreaFilter !== 'all') {
+          wavesList = wavesList.filter((w) => (w.area || sess.lastArea) === effAreaFilter);
         }
 
-        const elapsedMs = Math.max(1000, now - refTs);
+        if (effAreaFilter !== 'all' && !isHour && sess.areaStats && sess.areaStats[effAreaFilter]) {
+          const as = sess.areaStats[effAreaFilter];
+          elapsedMs = Math.max(1000, as.elapsedMs || 1000);
+          xpGained = Math.max(0, as.xpGained || 0);
+          goldGained = Math.max(0, as.goldGained || 0);
+          killsGained = Math.max(0, as.kills || 0);
+          dropsMap = { ...(as.drops || {}) };
+          for (const v of Object.values(dropsMap)) dropsTotal += v;
+        } else {
+          let refTs = sess.startAt;
+          let refCounts = sess.baseCounts;
+          let refXp = sess.baseXp;
+          let refGold = sess.baseGold;
+          let refKills = sess.samples?.[0]?.killsTotal || 0;
+
+          if (isHour && sess.samples && sess.samples.length > 0) {
+            const hourAgo = now - 3600000;
+            const sample = sess.samples.find((s) => s.ts >= hourAgo) || sess.samples[0];
+            refTs = sample.ts;
+            refCounts = sample.counts;
+            refXp = sample.xpTotal;
+            refGold = sample.goldTotal;
+            refKills = sample.killsTotal || 0;
+          }
+
+          elapsedMs = Math.max(1000, now - refTs);
+          xpGained = Math.max(0, sess.latestXp - refXp);
+          goldGained = Math.max(0, sess.latestGold - refGold);
+          killsGained = Math.max(0, (sess.latestKills || 0) - refKills);
+          const d = computeDropsDelta(refCounts, sess.latestCounts);
+          dropsMap = d.drops;
+          dropsTotal = d.total;
+        }
+
         const elapsedHours = elapsedMs / 3600000;
         const elapsedMins = elapsedMs / 60000;
 
-        const xpGained = Math.max(0, sess.latestXp - refXp);
-        const goldGained = Math.max(0, sess.latestGold - refGold);
-        const { drops: dropsMap, total: dropsTotal } = computeDropsDelta(refCounts, sess.latestCounts);
-
-        const avgWaveSec = wavesList.length > 0
-          ? Math.round(wavesList.reduce((acc, w) => acc + w.durationSec, 0) / wavesList.length)
-          : 0;
+        let avgWaveSec = 0;
+        let minWaveSec = 0;
+        let maxWaveSec = 0;
+        if (wavesList.length > 0) {
+          let sumS = 0;
+          minWaveSec = wavesList[0].durationSec;
+          maxWaveSec = wavesList[0].durationSec;
+          for (const w of wavesList) {
+            sumS += w.durationSec;
+            if (w.durationSec < minWaveSec) minWaveSec = w.durationSec;
+            if (w.durationSec > maxWaveSec) maxWaveSec = w.durationSec;
+          }
+          avgWaveSec = Math.round(sumS / wavesList.length);
+        }
         const wavesPerHour = avgWaveSec > 0 ? 3600 / avgWaveSec : (wavesList.length / Math.max(0.016, elapsedHours));
+        const avgWaveXp = wavesList.length > 0 ? Math.round(wavesList.reduce((a, w) => a + (w.xpGain || 0), 0) / wavesList.length) : 0;
+        const avgWaveKills = wavesList.length > 0 ? (wavesList.reduce((a, w) => a + (w.kills || 0), 0) / wavesList.length) : 0;
 
         const dropsSorted = Object.entries(dropsMap)
-          .map(([id, total]) => ({
-            id,
-            name: itemName(id),
-            total,
-            perHour: total / elapsedHours,
-            perMin: total / elapsedMins,
-            perWave: wavesList.length > 0 ? total / wavesList.length : 0,
-          }))
+          .map(([id, total]) => {
+            const perHour = total / elapsedHours;
+            const proj8h = perHour * 8;
+            const enchInfo = findEnchantedFor(id);
+            const unitPrice = itemPrice(id);
+            return {
+              id,
+              name: itemName(id),
+              total,
+              perHour,
+              proj8h,
+              perMin: total / elapsedMins,
+              perWave: wavesList.length > 0 ? total / wavesList.length : 0,
+              enchInfo,
+              enchPerHour: enchInfo ? perHour / enchInfo.ratio : 0,
+              ench8h: enchInfo ? proj8h / enchInfo.ratio : 0,
+              unitPrice,
+              goldPerHourEst: unitPrice > 0 ? perHour * unitPrice : 0,
+            };
+          })
           .sort((a, b) => b.total - a.total);
 
+        const totalDropsGoldPerHour = dropsSorted.reduce((acc, d) => acc + d.goldPerHourEst, 0);
+
         return {
+          elapsedMs,
           elapsedHours,
           xpGained,
           xpPerHour: xpGained / elapsedHours,
           goldGained,
           goldPerHour: goldGained / elapsedHours,
+          killsGained,
           wavesCount: wavesList.length,
           waves: wavesList,
           avgWaveSec,
+          minWaveSec,
+          maxWaveSec,
+          avgWaveXp,
+          avgWaveKills,
           wavesPerHour,
           dropsSorted,
           dropsMap,
           dropsTotal,
+          totalDropsGoldPerHour,
+          areaKeys,
+          effAreaFilter,
+          areaStats: sess.areaStats || {},
         };
       }
 
@@ -1018,6 +1258,10 @@
 
       function renderMetricsSection() {
         if (!uiPrefs.showMetrics) return;
+        const activeElId = document.activeElement ? document.activeElement.id : '';
+        const prevSelStart = activeElId === 'bi-drops-search' ? document.activeElement.selectionStart : null;
+        const prevSelEnd = activeElId === 'bi-drops-search' ? document.activeElement.selectionEnd : null;
+
         const rec = getActiveRecord();
         const est = rec?.parsed || null;
         if (!est) {
@@ -1030,26 +1274,56 @@
         stockCache = collectStock(est, uiPrefs.sources);
 
         const accId = escapeHtml(est.id || 'conta');
-        const area = escapeHtml(est.area || '-');
+        const curAreaRaw = String(est.area || '-');
+        const curAreaName = areaLabel(curAreaRaw);
         const waveNum = Number(est.masmorra?.onda) || 0;
-        const focusCraft = catalogRecipes.get(uiPrefs.selectedRecipeId);
-        let focusBaseId = 'potato';
-        if (focusCraft) {
-          const tree = solveCraftTree(focusCraft.id, 1, stockCache.totals);
-          const firstMissing = Array.from(tree.missingBaseTotals.keys())[0];
-          if (firstMissing) focusBaseId = firstMissing;
-          else if (summary.dropsSorted[0]) focusBaseId = summary.dropsSorted[0].id;
-        } else if (summary.dropsSorted[0]) {
-          focusBaseId = summary.dropsSorted[0].id;
+
+        // Dados de status da conta
+        const walletGold = Number(est.ouro) || 0;
+        const bankGold = Number(est.banco?.saldo) || 0;
+        const mf = Number(est.atributos?.magic_find ?? est.atributos?.mf ?? 0);
+        const vel = Number(est.velocidade ?? est.atributos?.speed ?? 0);
+        const nivel = Number(est.nivel) || 0;
+        const pm = Number(est.poderMagico) || 0;
+        const broca = est.broca && typeof est.broca === 'object' ? est.broca : null;
+        const totalKills = Number(est.masmorra?.mortos) || 0;
+
+        // Opcoes de Item Rastreado (sem misturar com item de Craft aleatório!)
+        const pinnedSet = new Set(uiPrefs.pinnedDrops || []);
+        const droppedIds = summary.dropsSorted.map((d) => d.id);
+        const candidateSet = new Set();
+        for (const id of pinnedSet) candidateSet.add(id);
+        for (const id of droppedIds) candidateSet.add(id);
+        if (uiPrefs.trackedItemId && uiPrefs.trackedItemId !== 'auto') {
+          candidateSet.add(uiPrefs.trackedItemId);
         }
 
-        const focusGained = summary.dropsMap[focusBaseId] || 0;
-        const focusName = escapeHtml(itemName(focusBaseId));
-        const focusEnchId = 'ench_' + focusBaseId;
-        const focusEnchOwned = stockCache.totals.get(focusEnchId) || 0;
-        const focusRawOwned = stockCache.totals.get(focusBaseId) || 0;
-        const toNextEnch = 160 - (focusRawOwned % 160);
-        const focusPerWave = summary.wavesCount > 0 ? focusGained / summary.wavesCount : 0;
+        let trackedId = uiPrefs.trackedItemId || 'auto';
+        if (trackedId === 'auto') {
+          const firstPinnedDropped = droppedIds.find((id) => pinnedSet.has(id));
+          trackedId = firstPinnedDropped || droppedIds[0] || Array.from(pinnedSet)[0] || '';
+        }
+
+        const trackedEntry = summary.dropsSorted.find((d) => d.id === trackedId);
+        const trackedGained = trackedEntry ? trackedEntry.total : (summary.dropsMap[trackedId] || 0);
+        const trackedPerHr = trackedGained / summary.elapsedHours;
+        const tracked8h = trackedPerHr * 8;
+        const trackedPerWave = summary.wavesCount > 0 ? trackedGained / summary.wavesCount : 0;
+        const trackedUnitPrice = trackedId ? itemPrice(trackedId) : 0;
+        const trackedGoldHr = trackedUnitPrice > 0 ? trackedPerHr * trackedUnitPrice : 0;
+        const trackedEnchInfo = trackedId ? findEnchantedFor(trackedId) : null;
+        const trackedEnchOwned = trackedEnchInfo ? (stockCache.totals.get(trackedEnchInfo.enchId) || 0) : 0;
+        const trackedRawOwned = trackedId ? (stockCache.totals.get(trackedId) || 0) : 0;
+        const toNextEnch = trackedEnchInfo ? (trackedEnchInfo.ratio - (trackedRawOwned % trackedEnchInfo.ratio)) : 0;
+
+        const trackedOptionsHtml = [
+          `<option value="auto" ${(uiPrefs.trackedItemId || 'auto') === 'auto' ? 'selected' : ''}>🎯 Auto (${trackedId && (uiPrefs.trackedItemId || 'auto') === 'auto' ? escapeHtml(itemName(trackedId)) : 'Top Drop'})</option>`,
+          ...Array.from(candidateSet).map((id) => {
+            const pStar = pinnedSet.has(id) ? '📌 ' : '';
+            const cnt = summary.dropsMap[id] || 0;
+            return `<option value="${escapeHtml(id)}" ${uiPrefs.trackedItemId === id ? 'selected' : ''}>${pStar}${escapeHtml(itemName(id))}${cnt > 0 ? ` (${fmtCompact(cnt)})` : ''}</option>`;
+          }),
+        ].join('');
 
         const minionCount = Array.isArray(est.minions) ? est.minions.length : 0;
         let farmPendingTotal = 0;
@@ -1060,48 +1334,134 @@
           ? Object.values(est.guardado['fazenda:colheita']).reduce((a, b) => a + (Number(b) || 0), 0)
           : 0;
 
-        const wavesRows = summary.waves.slice(0, 12).map((w) => {
-          const topDropEntry = Object.entries(w.drops || {}).sort((a, b) => b[1] - a[1])[0];
-          const dropTxt = topDropEntry ? `${fmtInt(topDropEntry[1])} ${escapeHtml(itemName(topDropEntry[0]).split(' ')[0])}` : '0';
+        // Opcoes do filtro de Area
+        const areaOptionsHtml = [
+          `<option value="all" ${summary.effAreaFilter === 'all' ? 'selected' : ''}>Todas Áreas</option>`,
+          ...summary.areaKeys.map((ak) => {
+            const as = summary.areaStats[ak];
+            const durTxt = as && as.elapsedMs ? ` (${fmtEta(as.elapsedMs / 3600000)})` : '';
+            return `<option value="${escapeHtml(ak)}" ${summary.effAreaFilter === ak ? 'selected' : ''}>${escapeHtml(areaLabel(ak))}${durTxt}</option>`;
+          }),
+        ].join('');
+
+        // Tabela completa do Resumo por Andar / Onda
+        const multiAreaWaves = new Set(summary.waves.map((w) => w.area || curAreaRaw)).size > 1;
+        const avgTrackedPerWave = trackedId && summary.wavesCount > 0
+          ? summary.waves.reduce((a, w) => a + (w.drops?.[trackedId] || 0), 0) / summary.wavesCount
+          : 0;
+
+        const wavesRows = summary.waves.slice(0, 15).map((w) => {
+          const entries = Object.entries(w.drops || {}).filter(([, q]) => q > 0).sort((a, b) => b[1] - a[1]);
+          const chipsHtml = entries.length > 0
+            ? entries.map(([id, q]) => {
+                const isTr = id === trackedId;
+                return `<span class="bi-drop-chip ${isTr ? 'tracked' : ''}" title="${escapeHtml(itemName(id))}">+${fmtInt(q)} ${escapeHtml(itemName(id))}</span>`;
+              }).join('')
+            : '<span style="color:#64748B;">Sem drops</span>';
+          const areaBadge = multiAreaWaves && w.area
+            ? `<div><span class="bi-area-badge">${escapeHtml(areaLabel(w.area))}</span></div>`
+            : '';
+          const metaParts = [];
+          if (w.kills > 0) metaParts.push(`${w.kills}🔪`);
+          if (w.goldGain > 0) metaParts.push(`+${fmtCompact(w.goldGain)}🪙`);
+          const metaSub = metaParts.length ? `<div style="font-size:9px; color:#64748B;">${metaParts.join(' · ')}</div>` : '';
           return `<tr>
-            <td><b>${escapeHtml(w.label)}</b></td>
-            <td>${w.durationSec}s</td>
-            <td>${dropTxt}</td>
-            <td>+${fmtCompact(w.xpGain)}</td>
+            <td style="white-space:nowrap;"><b>${escapeHtml(w.label)}</b>${areaBadge}</td>
+            <td style="white-space:nowrap;">${w.durationSec}s${metaSub}</td>
+            <td style="white-space:nowrap;">+${fmtCompact(w.xpGain)}</td>
+            <td>${chipsHtml}</td>
           </tr>`;
         }).join('');
 
-        const dropsRows = summary.dropsSorted.slice(0, 14).map((d) => `<tr>
-          <td>${escapeHtml(d.name)}</td>
-          <td><b>${fmtInt(d.total)}</b></td>
-          <td>${fmtCompact(d.perHour)}/h</td>
-        </tr>`).join('');
+        // Helper para construir linhas da tabela filtrável de drops
+        function buildDropsTableData() {
+          const q = normText(uiPrefs.dropsSearch || '').trim();
+          const onlyPinned = Boolean(uiPrefs.dropsOnlyPinned);
+          const list = summary.dropsSorted.filter((d) => {
+            if (onlyPinned && !pinnedSet.has(d.id)) return false;
+            if (q && !normText(d.name).includes(q) && !normText(d.id).includes(q)) return false;
+            return true;
+          });
+          const visibleGoldHr = list.reduce((a, d) => a + d.goldPerHourEst, 0);
+          const rowsHtml = list.slice(0, 40).map((d) => {
+            const isPin = pinnedSet.has(d.id);
+            const isTrk = d.id === trackedId;
+            const enc1h = d.enchInfo ? `<div style="font-size:9px; color:#38BDF8;">≈ ${fmtCompact(d.enchPerHour)} Enc/h</div>` : '';
+            const enc8h = d.enchInfo ? `<div style="font-size:9px; color:#64748B;">8h: ${fmtCompact(d.proj8h)} (${fmtCompact(d.ench8h)} Enc)</div>`
+              : `<div style="font-size:9px; color:#64748B;">8h: ${fmtCompact(d.proj8h)}</div>`;
+            const goldTxt = d.goldPerHourEst > 0 ? `<b style="color:#FBBF24;">${fmtCompact(d.goldPerHourEst)}/h</b><div style="font-size:9px; color:#64748B;">${fmtCompact(d.unitPrice)}u</div>` : '<span style="color:#64748B;">—</span>';
+            return `<tr>
+              <td>
+                <div style="display:flex; align-items:flex-start; gap:3px;">
+                  <button type="button" class="bi-icon-btn bi-pin-btn ${isPin ? 'active' : ''}" data-drop-id="${escapeHtml(d.id)}" title="${isPin ? 'Desafixar' : 'Fixar drop'}">📌</button>
+                  <button type="button" class="bi-icon-btn bi-trk-btn ${isTrk ? 'active' : ''}" data-drop-id="${escapeHtml(d.id)}" title="Medir este item no card acima">🎯</button>
+                  <span style="${isTrk ? 'color:#7DD3FC; font-weight:600;' : ''}">${escapeHtml(d.name)}</span>
+                </div>
+              </td>
+              <td style="white-space:nowrap;"><b>${fmtInt(d.total)}</b></td>
+              <td style="white-space:nowrap;"><b style="color:#38BDF8;">${fmtCompact(d.perHour)}/h</b>${enc1h}${enc8h}</td>
+              <td style="white-space:nowrap;">${goldTxt}</td>
+            </tr>`;
+          }).join('');
+          return { listLen: list.length, visibleGoldHr, rowsHtml };
+        }
+
+        const dropsData = buildDropsTableData();
+        const brocaOrKillsHtml = broca
+          ? `<div class="bi-mini-lbl">Combustível Broca</div><div class="bi-mini-val" style="color:#38BDF8;">${fmtCompact(broca.combustivel || 0)}</div>`
+          : `<div class="bi-mini-lbl">Mobs / Catacumbas</div><div class="bi-mini-val">${fmtInt(totalKills)} 🔪 · ${fmtInt(est.catacumbasFeitas || 0)} 🏆</div>`;
 
         metricsBodyEl.innerHTML = `
-          <div class="bi-row" style="margin-bottom:7px; justify-content:space-between;">
+          <div class="bi-row" style="margin-bottom:6px; gap:4px;">
             <select id="bi-period-sel" class="bi-select" style="width:auto; flex:1;">
-              <option value="session" ${uiPrefs.period === 'session' ? 'selected' : ''}>Sessão Atual (${fmtEta(summary.elapsedHours)})</option>
-              <option value="hour" ${uiPrefs.period === 'hour' ? 'selected' : ''}>Última Hora (60m)</option>
+              <option value="session" ${uiPrefs.period === 'session' ? 'selected' : ''}>Sessão (${fmtEta(summary.elapsedHours)})</option>
+              <option value="hour" ${uiPrefs.period === 'hour' ? 'selected' : ''}>Última 1h</option>
             </select>
-            <button id="bi-btn-reset-sess" class="bi-chip" title="Zerar contadores desta conta">↻ Resetar</button>
+            <select id="bi-area-sel" class="bi-select" style="width:auto; flex:1;" title="Filtrar métricas pela área farmada">
+              ${areaOptionsHtml}
+            </select>
+            <button id="bi-btn-reset-sess" class="bi-chip" title="Zerar contadores desta conta">↻</button>
+          </div>
+
+          <div class="bi-status-strip">
+            <div class="bi-mini-stat">
+              <div class="bi-mini-lbl">Área Atual</div>
+              <div class="bi-mini-val" style="color:#4ADE80;">${escapeHtml(curAreaName)}</div>
+            </div>
+            <div class="bi-mini-stat">
+              <div class="bi-mini-lbl">Ouro (Bolsa / Banco)</div>
+              <div class="bi-mini-val" style="color:#FBBF24;">${fmtCompact(walletGold)} / ${fmtCompact(bankGold)}</div>
+            </div>
+            <div class="bi-mini-stat">
+              <div class="bi-mini-lbl">MF / Vel · Nv / PM</div>
+              <div class="bi-mini-val" style="color:#38BDF8;">MF ${fmtCompact(mf)} · Vel ${fmtInt(vel)} · Nv ${fmtInt(nivel)} · PM ${fmtInt(pm)}</div>
+            </div>
+            <div class="bi-mini-stat">
+              ${brocaOrKillsHtml}
+            </div>
           </div>
 
           <div class="bi-kpi-grid">
             <div class="bi-card">
               <div class="bi-card-title">Ondas Totais</div>
-              <div class="bi-kpi-val">${fmtInt(summary.wavesCount)} <span style="font-size:10.5px; color:#94A3B8;">(Onda #${fmtInt(waveNum)})</span></div>
-              <div class="bi-kpi-sub">${accId} · ${area}</div>
+              <div class="bi-kpi-val">${fmtInt(summary.wavesCount)} <span style="font-size:10.5px; color:#94A3B8;">(#${fmtInt(waveNum)})</span></div>
+              <div class="bi-kpi-sub">${accId} · ${escapeHtml(summary.effAreaFilter === 'all' ? curAreaName : areaLabel(summary.effAreaFilter))}</div>
+              <div class="bi-kpi-sub">${summary.avgWaveKills > 0 ? `Méd ${summary.avgWaveKills.toFixed(1).replace('.', ',')} mobs/onda` : `${fmtInt(summary.dropsTotal)} drops totais`}</div>
             </div>
             <div class="bi-card">
               <div class="bi-card-title">Tempo Médio / Ritmo</div>
-              <div class="bi-kpi-val">${summary.avgWaveSec > 0 ? `${summary.avgWaveSec}s` : '—'}</div>
-              <div class="bi-kpi-sub">~${fmtCompact(summary.wavesPerHour)}/h · +${fmtCompact(summary.xpPerHour)} XP/h</div>
+              <div class="bi-kpi-val">${summary.avgWaveSec > 0 ? `${summary.avgWaveSec}s` : '—'} <span style="font-size:10px; color:#94A3B8;">${summary.minWaveSec > 0 ? `(${summary.minWaveSec}–${summary.maxWaveSec}s)` : ''}</span></div>
+              <div class="bi-kpi-sub">~${fmtCompact(summary.wavesPerHour)} ondas/h</div>
+              <div class="bi-kpi-sub">+${fmtCompact(summary.xpPerHour)} XP/h</div>
             </div>
             <div class="bi-card">
-              <div class="bi-card-title">${focusName} / Sessão</div>
-              <div class="bi-kpi-val red">${fmtInt(focusGained)}</div>
-              <div class="bi-kpi-sub">Méd: ${fmtCompact(focusPerWave)}/onda · ${fmtCompact(focusGained / Math.max(0.016, summary.elapsedHours))}/h</div>
-              <div class="bi-kpi-sub" style="color:#F87171;">Enc.: ${fmtInt(focusEnchOwned)} · faltam ${fmtInt(toNextEnch)} p/ +1</div>
+              <div class="bi-card-title">Item Rastreado</div>
+              <select id="bi-tracked-sel" class="bi-select bi-kpi-sel">${trackedOptionsHtml}</select>
+              <div class="bi-kpi-val">${fmtInt(trackedGained)} <span style="font-size:10.5px; color:#94A3B8;">(${fmtCompact(trackedPerHr)}/h)</span></div>
+              <div class="bi-kpi-sub">8h: ~${fmtCompact(tracked8h)} · Méd: ${fmtCompact(trackedPerWave)}/onda</div>
+              ${trackedEnchInfo
+                ? `<div class="bi-kpi-sub" style="color:#F87171;">Enc.: ${fmtInt(trackedEnchOwned)} · faltam ${fmtInt(toNextEnch)} p/ +1</div>`
+                : `<div class="bi-kpi-sub" style="color:#FBBF24;">${trackedGoldHr > 0 ? `Est.: +${fmtCompact(trackedGoldHr)} Ouro/h` : (trackedId ? `Estoque: ${fmtInt(trackedRawOwned)}` : 'Aguardando drops...')}</div>`}
             </div>
             <div class="bi-card">
               <div class="bi-card-title">Fazenda &amp; Minions</div>
@@ -1112,20 +1472,82 @@
           </div>
 
           <div class="bi-card">
-            <div class="bi-card-title" style="font-weight:700; color:#CBD5E1; margin-bottom:4px;">Resumo por Andar / Onda</div>
-            ${wavesRows ? `<table class="bi-table"><thead><tr><th>Etapa</th><th>Tempo</th><th>Principal</th><th>XP</th></tr></thead><tbody>${wavesRows}</tbody></table>`
+            <div class="bi-card-title" style="font-weight:700; color:#CBD5E1; margin-bottom:4px;">Resumo por Andar / Onda (Completo)</div>
+            ${summary.wavesCount > 0 ? `
+              <div class="bi-wave-summary">
+                <span>Ondas: <b>${fmtInt(summary.wavesCount)}</b></span>
+                <span>Tempo: <b>${summary.avgWaveSec}s</b> (${summary.minWaveSec}–${summary.maxWaveSec}s)</span>
+                <span>XP méd: <b>+${fmtCompact(summary.avgWaveXp)}</b></span>
+                ${trackedId ? `<span>${escapeHtml(itemName(trackedId).split(' ')[0])}: <b>${fmtCompact(avgTrackedPerWave)}/onda</b></span>` : ''}
+              </div>
+            ` : ''}
+            ${wavesRows ? `<table class="bi-table"><thead><tr><th>Etapa</th><th>Tempo</th><th>XP</th><th>Drops da Onda</th></tr></thead><tbody>${wavesRows}</tbody></table>`
               : `<div class="bi-kpi-sub">Aguardando conclusão da próxima onda...</div>`}
           </div>
 
           <div class="bi-card" style="margin-bottom:0;">
-            <div class="bi-card-title" style="font-weight:700; color:#CBD5E1; margin-bottom:4px;">Drops Acumulados (Sessão)</div>
-            ${dropsRows ? `<table class="bi-table"><thead><tr><th>Item</th><th>Total</th><th>Taxa/h</th></tr></thead><tbody>${dropsRows}</tbody></table>`
-              : `<div class="bi-kpi-sub">Nenhum incremento de coleção/drop detectado ainda.</div>`}
+            <div class="bi-row" style="justify-content:space-between; margin-bottom:5px;">
+              <span class="bi-card-title" style="font-weight:700; color:#CBD5E1; margin:0;">Taxa de Farm &amp; Drops (${dropsData.listLen})</span>
+              <span id="bi-drops-gold-total" style="font-size:10px; color:#FBBF24; font-weight:700;">${dropsData.visibleGoldHr > 0 ? `≈ +${fmtCompact(dropsData.visibleGoldHr)}/h` : ''}</span>
+            </div>
+            <div class="bi-row" style="margin-bottom:6px; gap:4px;">
+              <input id="bi-drops-search" class="bi-input" type="text" placeholder="Filtrar drop (ex: creme, blaze, osso...)" value="${escapeHtml(uiPrefs.dropsSearch || '')}" style="flex:1;" />
+              <button type="button" id="bi-btn-only-pinned" class="bi-chip ${uiPrefs.dropsOnlyPinned ? 'active' : ''}" title="Mostrar apenas itens fixados com 📌">📌 (${pinnedSet.size})</button>
+            </div>
+            <div id="bi-drops-table-wrap">
+              ${dropsData.rowsHtml
+                ? `<table class="bi-table"><thead><tr><th>Item</th><th>Colet.</th><th>1h / 8h</th><th>Ouro/h</th></tr></thead><tbody id="bi-drops-tbody">${dropsData.rowsHtml}</tbody></table>`
+                : `<div class="bi-kpi-sub">${uiPrefs.dropsOnlyPinned ? 'Nenhum drop fixado com ganho neste filtro (clique 📌 nos itens para fixar).' : 'Nenhum drop encontrado neste filtro ainda.'}</div>`}
+            </div>
           </div>
         `;
 
+        if (activeElId === 'bi-drops-search') {
+          const inp = metricsBodyEl.querySelector('#bi-drops-search');
+          if (inp) {
+            inp.focus();
+            if (prevSelStart !== null && prevSelEnd !== null) {
+              try { inp.setSelectionRange(prevSelStart, prevSelEnd); } catch (_) {}
+            }
+          }
+        }
+
+        const bindDropRowButtons = () => {
+          metricsBodyEl.querySelectorAll('.bi-pin-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const id = btn.dataset.dropId;
+              if (!id) return;
+              const set = new Set(uiPrefs.pinnedDrops || []);
+              if (set.has(id)) set.delete(id);
+              else set.add(id);
+              uiPrefs.pinnedDrops = Array.from(set);
+              savePrefs(uiPrefs);
+              renderMetricsSection();
+            });
+          });
+          metricsBodyEl.querySelectorAll('.bi-trk-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const id = btn.dataset.dropId;
+              if (!id) return;
+              uiPrefs.trackedItemId = uiPrefs.trackedItemId === id ? 'auto' : id;
+              savePrefs(uiPrefs);
+              renderMetricsSection();
+            });
+          });
+        };
+
         metricsBodyEl.querySelector('#bi-period-sel')?.addEventListener('change', (ev) => {
           uiPrefs.period = ev.target.value;
+          savePrefs(uiPrefs);
+          renderMetricsSection();
+        });
+        metricsBodyEl.querySelector('#bi-area-sel')?.addEventListener('change', (ev) => {
+          uiPrefs.areaFilter = ev.target.value;
+          savePrefs(uiPrefs);
+          renderMetricsSection();
+        });
+        metricsBodyEl.querySelector('#bi-tracked-sel')?.addEventListener('change', (ev) => {
+          uiPrefs.trackedItemId = ev.target.value;
           savePrefs(uiPrefs);
           renderMetricsSection();
         });
@@ -1138,6 +1560,26 @@
             renderMetricsSection();
           }
         });
+        metricsBodyEl.querySelector('#bi-btn-only-pinned')?.addEventListener('click', () => {
+          uiPrefs.dropsOnlyPinned = !uiPrefs.dropsOnlyPinned;
+          savePrefs(uiPrefs);
+          renderMetricsSection();
+        });
+        metricsBodyEl.querySelector('#bi-drops-search')?.addEventListener('input', (ev) => {
+          uiPrefs.dropsSearch = ev.target.value;
+          savePrefs(uiPrefs);
+          const nextData = buildDropsTableData();
+          const goldEl = metricsBodyEl.querySelector('#bi-drops-gold-total');
+          if (goldEl) goldEl.textContent = nextData.visibleGoldHr > 0 ? `≈ +${fmtCompact(nextData.visibleGoldHr)}/h` : '';
+          const wrap = metricsBodyEl.querySelector('#bi-drops-table-wrap');
+          if (wrap) {
+            wrap.innerHTML = nextData.rowsHtml
+              ? `<table class="bi-table"><thead><tr><th>Item</th><th>Colet.</th><th>1h / 8h</th><th>Ouro/h</th></tr></thead><tbody id="bi-drops-tbody">${nextData.rowsHtml}</tbody></table>`
+              : `<div class="bi-kpi-sub">${uiPrefs.dropsOnlyPinned ? 'Nenhum drop fixado com ganho neste filtro.' : 'Nenhum drop encontrado.'}</div>`;
+            bindDropRowButtons();
+          }
+        });
+        bindDropRowButtons();
       }
 
       function renderCraftResultOnly() {
