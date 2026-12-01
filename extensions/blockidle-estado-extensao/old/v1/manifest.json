@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "BlockIdle - Copiar Estado",
+  "version": "1.0.0",
+  "description": "Adiciona um botão discreto no BlockIdle para copiar o JSON do estado da conta (100% leitura).",
+  "content_scripts": [
+    {
+      "matches": ["https://blockidle.io/*"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ]
+}
