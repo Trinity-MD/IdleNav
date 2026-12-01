@@ -1117,6 +1117,93 @@
     });
   }
 
+  // Intercepta passivamente EventSource('/api/eventos') para calcular DPS em tempo real
+  function extractPlayerDamageHits(ev, outHits, now) {
+    if (!ev) return;
+    if (Array.isArray(ev)) {
+      for (let i = 0; i < ev.length; i++) extractPlayerDamageHits(ev[i], outHits, now);
+      return;
+    }
+    if (typeof ev !== 'object') return;
+    const t = ev.t;
+    if (t === 'golpe' || t === 'golpeDragao' || t === 'vgGolpe') {
+      const dmg = Number(ev.dano);
+      if (Number.isFinite(dmg) && dmg > 0) {
+        outHits.push([now, Math.round(dmg), ev.critico ? 1 : 0]);
+      }
+      return;
+    }
+    if (t === 'golem') {
+      const dmg = Number(ev.dano);
+      if (Number.isFinite(dmg) && dmg > 0) {
+        outHits.push([now, Math.round(dmg), 0]);
+      }
+      return;
+    }
+    if (t === 'detonou' && Array.isArray(ev.alvos)) {
+      for (const a of ev.alvos) {
+        const dmg = Number(a && a.dano);
+        if (Number.isFinite(dmg) && dmg > 0) {
+          outHits.push([now, Math.round(dmg), 0]);
+        }
+      }
+      return;
+    }
+    if (t === 'cata' && Array.isArray(ev.evs)) {
+      for (const e of ev.evs) {
+        if (!e || typeof e !== 'object') continue;
+        const dmg = Number(e.dano);
+        if (!Number.isFinite(dmg) || dmg <= 0) continue;
+        if (e.t === 'danoJogador' || e.t === 'ataque' || e.alvoJogador) continue;
+        if (e.crit !== undefined || e.t === 'golpe' || e.t === 'hab' || e.t === 'balista' || e.t === 'atordoar') {
+          outHits.push([now, Math.round(dmg), (e.crit || e.critico) ? 1 : 0]);
+        }
+      }
+    }
+  }
+
+  if (hasWindow && isIdleNavHost && typeof window.EventSource === 'function') {
+    const OrigES = window.EventSource;
+    let pendingDpsHits = [];
+    let dpsFlushTimer = 0;
+
+    const flushDpsHits = () => {
+      dpsFlushTimer = 0;
+      if (pendingDpsHits.length === 0 || !isHostPanelOpen()) {
+        pendingDpsHits.length = 0;
+        return;
+      }
+      const batch = pendingDpsHits;
+      pendingDpsHits = [];
+      sendToIdleNavHost({ type: 'bi_dps', hits: batch });
+    };
+
+    const PatchedEventSource = function (url, cfg) {
+      const es = cfg !== undefined ? new OrigES(url, cfg) : new OrigES(url);
+      try {
+        if (String(url || '').includes('/api/eventos')) {
+          es.addEventListener('message', (msgEv) => {
+            if (!isHostPanelOpen() || !msgEv || !msgEv.data) return;
+            try {
+              const ev = JSON.parse(msgEv.data);
+              const before = pendingDpsHits.length;
+              extractPlayerDamageHits(ev, pendingDpsHits, Date.now());
+              if (pendingDpsHits.length > before && !dpsFlushTimer) {
+                dpsFlushTimer = setTimeout(flushDpsHits, 250);
+              }
+            } catch (_) {}
+          });
+        }
+      } catch (_) {}
+      return es;
+    };
+    PatchedEventSource.prototype = OrigES.prototype;
+    PatchedEventSource.CONNECTING = OrigES.CONNECTING;
+    PatchedEventSource.OPEN = OrigES.OPEN;
+    PatchedEventSource.CLOSED = OrigES.CLOSED;
+    window.EventSource = PatchedEventSource;
+  }
+
   function aplicarNovoEstado(txt) {
     if (!txt) return false;
     try {

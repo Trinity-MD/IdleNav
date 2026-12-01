@@ -791,7 +791,15 @@ impl AppState {
                     account_id,
                     payload,
                 } => {
-                    if payload.starts_with("{\"type\":\"bi_catalog\"") {
+                    if payload.starts_with("{\"type\":\"bi_dps\",") {
+                        if self.config.game_panel_visible {
+                            let acc_json = serde_json::to_string(&account_id)
+                                .unwrap_or_else(|_| "\"\"".to_string());
+                            let replacement = format!("{{\"type\":\"dps\",\"accountId\":{acc_json},");
+                            let dps_json = payload.replacen("{\"type\":\"bi_dps\",", &replacement, 1);
+                            self.webview.post_game_panel_message(&dps_json);
+                        }
+                    } else if payload.starts_with("{\"type\":\"bi_catalog\"") {
                         let catalog_json =
                             payload.replacen("\"type\":\"bi_catalog\"", "\"type\":\"catalog\"", 1);
                         if self.config.game_panel_visible {

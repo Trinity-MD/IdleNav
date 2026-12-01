@@ -285,6 +285,49 @@
       margin-bottom: 3px;
       font-weight: 600;
     }
+    .bi-dps-bar {
+      flex-shrink: 0;
+      background: #0F131C;
+      border-bottom: 1px solid #262D42;
+      padding: 5px 8px 6px 8px;
+    }
+    .bi-dps-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 9.5px;
+      color: #94A3B8;
+      margin-bottom: 4px;
+      gap: 4px;
+    }
+    .bi-dps-grid {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 4px;
+    }
+    .bi-dps-cell {
+      background: #161B28;
+      border: 1px solid #262D42;
+      border-radius: 4px;
+      padding: 3px 2px;
+      text-align: center;
+      min-width: 0;
+    }
+    .bi-dps-lbl {
+      font-size: 9px;
+      color: #64748B;
+      line-height: 1.1;
+    }
+    .bi-dps-val {
+      font-size: 10.5px;
+      font-weight: 700;
+      color: #F87171;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .bi-dps-cell.hot { border-color: rgba(248, 113, 113, 0.55); }
+    .bi-dps-cell.idle .bi-dps-val { color: #64748B; }
   </style>
 </head>
 <body>
@@ -1153,6 +1196,7 @@
               <span>Métricas &amp; Produtividade</span>
               <span style="font-size:10px; color:#64748B;">100% leitura</span>
             </div>
+            <div id="bi-dps-bar" class="bi-dps-bar"></div>
             <div id="bi-metrics-body" class="bi-scroll"></div>
           </section>
 
@@ -1194,9 +1238,111 @@
         </div>
       `;
 
+      const dpsBarEl = panelEl.querySelector('#bi-dps-bar');
       const metricsBodyEl = panelEl.querySelector('#bi-metrics-body');
       const craftListEl = panelEl.querySelector('#bi-craft-select');
       const craftResultEl = panelEl.querySelector('#bi-craft-result');
+
+      const accountDpsMap = new Map(); // accountId -> { hits: [[ts, dmg, crit]], peak1s, maxHit }
+      let lastDpsHtml = '';
+
+      function getDpsRec(accId) {
+        if (!accId) return null;
+        let rec = accountDpsMap.get(accId);
+        if (!rec) {
+          rec = { hits: [], peak1s: 0, maxHit: 0 };
+          accountDpsMap.set(accId, rec);
+        }
+        return rec;
+      }
+
+      function ingestDpsHits(accId, hits) {
+        if (!accId || !Array.isArray(hits) || hits.length === 0) return;
+        const rec = getDpsRec(accId);
+        const now = Date.now();
+        for (const h of hits) {
+          if (!Array.isArray(h)) continue;
+          const ts = Number(h[0]) || now;
+          const dmg = Number(h[1]) || 0;
+          const crit = h[2] ? 1 : 0;
+          if (dmg <= 0) continue;
+          rec.hits.push([ts, dmg, crit]);
+          if (dmg > rec.maxHit) rec.maxHit = dmg;
+        }
+        const cutoff = now - 61000;
+        while (rec.hits.length > 0 && rec.hits[0][0] < cutoff) {
+          rec.hits.shift();
+        }
+        if (rec.hits.length > 4000) {
+          rec.hits = rec.hits.slice(-4000);
+        }
+      }
+
+      function renderDpsBar() {
+        if (!dpsBarEl || !uiPrefs.showMetrics) return;
+        const now = Date.now();
+        const rec = activeIdleNavAccountId ? accountDpsMap.get(activeIdleNavAccountId) : null;
+
+        let s1 = 0, s5 = 0, s15 = 0, s30 = 0, s60 = 0;
+        let cnt60 = 0, crits60 = 0;
+        if (rec && rec.hits.length > 0) {
+          const c60 = now - 60000;
+          while (rec.hits.length > 0 && rec.hits[0][0] < c60) {
+            rec.hits.shift();
+          }
+          for (let i = 0; i < rec.hits.length; i++) {
+            const [ts, dmg, crit] = rec.hits[i];
+            const age = now - ts;
+            if (age <= 60000) {
+              s60 += dmg;
+              cnt60++;
+              crits60 += crit;
+              if (age <= 30000) s30 += dmg;
+              if (age <= 15000) s15 += dmg;
+              if (age <= 5000) s5 += dmg;
+              if (age <= 1000) s1 += dmg;
+            }
+          }
+          if (s1 > rec.peak1s) rec.peak1s = s1;
+        }
+
+        const avg1 = s1;
+        const avg5 = s5 / 5;
+        const avg15 = s15 / 15;
+        const avg30 = s30 / 30;
+        const avg60 = s60 / 60;
+        const critPct = cnt60 > 0 ? Math.round((crits60 / cnt60) * 100) : 0;
+        const peak = rec ? rec.peak1s : 0;
+        const maxH = rec ? rec.maxHit : 0;
+
+        const fmtDps = (v) => (v > 0 ? fmtCompact(v) : '0');
+        const cells = [
+          { lbl: 'DPS 1s', val: avg1, hot: avg1 > 0 },
+          { lbl: 'DPS 5s', val: avg5, hot: false },
+          { lbl: 'DPS 15s', val: avg15, hot: false },
+          { lbl: 'DPS 30s', val: avg30, hot: false },
+          { lbl: 'DPS 60s', val: avg60, hot: false },
+        ];
+
+        const html = `
+          <div class="bi-dps-head">
+            <span>⚔️ <b style="color:#E2E8F0;">DPS Médio</b></span>
+            <span>Pico 1s: <b style="color:#FBBF24;">${fmtDps(peak)}</b> · Hit: <b style="color:#38BDF8;">${fmtDps(maxH)}</b> · Crít: <b>${critPct}%</b></span>
+          </div>
+          <div class="bi-dps-grid">
+            ${cells.map((c) => `
+              <div class="bi-dps-cell ${c.val <= 0 ? 'idle' : (c.hot ? 'hot' : '')}">
+                <div class="bi-dps-lbl">${c.lbl}</div>
+                <div class="bi-dps-val">${fmtDps(c.val)}</div>
+              </div>
+            `).join('')}
+          </div>
+        `;
+        if (html !== lastDpsHtml) {
+          lastDpsHtml = html;
+          dpsBarEl.innerHTML = html;
+        }
+      }
 
       function updateStatusBadges() {
         const rec = getActiveRecord();
@@ -1557,6 +1703,10 @@
             const fresh = createFreshSession(curEst);
             gameSessions.set(fresh.accountId, fresh);
             saveSessionState(fresh);
+            if (activeIdleNavAccountId) {
+              accountDpsMap.delete(activeIdleNavAccountId);
+              renderDpsBar();
+            }
             renderMetricsSection();
           }
         });
@@ -1661,6 +1811,7 @@
 
       function renderVisibleUi() {
         updateStatusBadges();
+        renderDpsBar();
         if (uiPrefs.showMetrics) renderMetricsSection();
         if (uiPrefs.showCraft) {
           populateCraftSelect();
@@ -1834,6 +1985,11 @@
             renderVisibleUi();
           } else if (msg.type === 'estado') {
             applyRawToRecord(msg.accountId, msg.accountName, msg.raw, false);
+          } else if (msg.type === 'dps') {
+            ingestDpsHits(msg.accountId, msg.hits);
+            if (msg.accountId === activeIdleNavAccountId) {
+              renderDpsBar();
+            }
           } else if (msg.type === 'catalog') {
             if (applyCatalogPayload(msg, msg.source || 'live')) {
               renderVisibleUi();
@@ -1842,6 +1998,7 @@
         });
       }
 
+      setInterval(renderDpsBar, 500);
       renderVisibleUi();
     })();
   </script>
