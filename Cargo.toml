@@ -2,9 +2,11 @@
 name = "idlenav"
 version = "1.0.0"
 edition = "2021"
+authors = ["Trinity Mídia Digital e Tecnologia LTDA - ME <dev@trinityds.com.br>"]
 license = "MIT"
 description = "Lightweight native Windows multi-account browser for WebGL/idle games"
 repository = "https://github.com/Trinity-MD/IdleNav"
+homepage = "https://www.trinityds.com.br/projetos"
 
 [[bin]]
 name = "idlenav"

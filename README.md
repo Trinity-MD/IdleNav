@@ -4,6 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Platform: Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6)](#download)
 [![Built with Rust + WebView2](https://img.shields.io/badge/Rust-Win32%20%2B%20Direct2D%20%2B%20WebView2-orange)](#arquitetura)
+[![Portfólio](https://img.shields.io/badge/Portf%C3%B3lio-Trinity%20M%C3%ADdias%20e%20Tecnologia-1f6feb)](https://www.trinityds.com.br/projetos)
 
 Navegador multi-conta **nativo e ultraleve para Windows**, escrito em **Rust** (`Win32` + `Direct2D` + `DirectWrite`) com motor **Microsoft Edge WebView2**. Projetado para rodar múltiplas contas de jogos browser idle e 3D WebGL (como `blockidle.io`) em paralelo com sessões isoladas, execução contínua 100% ativa em segundo plano, controle fino de FPS/GPU/RAM e **extensão companion BlockIdle unificada** com painel lateral nativo.
 
@@ -129,6 +130,18 @@ IdleNav/
 
 ---
 
+## Desenvolvimento & Propriedade
+
+Projeto open source desenvolvido e mantido por:
+
+- **Empresa:** **Trinity Mídia Digital e Tecnologia LTDA - ME** *(Trinity Mídias e Tecnologia)*
+- **CNPJ:** `62.720.421/0001-44`
+- **Sede:** São Paulo — SP, Brasil *(ativa desde 15/09/2025)*
+- **Portfólio & Projetos:** https://www.trinityds.com.br/projetos
+- **Contato:** `dev@trinityds.com.br` (técnico) · `contato@trinityds.com.br` (comercial)
+
+---
+
 ## Licença
 
-Distribuído sob a licença **MIT**. Veja [LICENSE](./LICENSE) para mais detalhes.
+Distribuído sob a licença **MIT** — Copyright © 2026 **Trinity Mídia Digital e Tecnologia LTDA - ME**. Veja [LICENSE](./LICENSE) para mais detalhes.
