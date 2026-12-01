@@ -2,6 +2,8 @@
 
 Navegador multi-conta ultraleve para **Windows**, escrito em **Rust nativo** (Win32 + Direct2D + DirectWrite) com motor **Microsoft Edge WebView2**, inspirado no IdleDeck para rodar jogos browser idle/3D WebGL (como `blockidle.io`) em paralelo com sessões isoladas e execução contínua em segundo plano.
 
+> **Documentação Técnica & Contexto Completo:** consulte [PROJECT_CONTEXT.md](./PROJECT_CONTEXT.md) para o histórico detalhado de evoluções, arquitetura dos perfis de desempenho/3D/Static Frame, mapa completo de arquivos e documentação da extensão **BlockIdle v2.0.1**.
+
 ---
 
 ## Arquitetura
