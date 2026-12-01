@@ -27,6 +27,7 @@ O repositório contém dois componentes integrados voltados para rodar múltipla
 | `37eac02` | **Extensão BlockIdle v2 (`v2.0.0`):** arquivamento da `v1` em `old/v1/`, criação do painel lateral retrátil dividido (`Métricas` + `Craft`), tracker de sessão por `estado.id`, agregador multi-origem de estoque e calculadora recursiva até o item base. |
 | `baa0be5` | **Fix Extensão `v2.0.1` (100% do catálogo — 971 receitas):** corrigido bug de resolução de `import('/js/...')` em `world: "MAIN"` MV3; criado carregamento duplo compatível com CSP (`catalog_fallback.js` em 0ms + `import(new URL('/js/...', origin).href)` ao vivo); adicionadas receitas de Armaduras de Forja, Minions Tiers I–XI, Bolsas, Sacos e contagem de Ouro (Carteira + Banco). |
 | Atual (`v2.1.0`) | **Painel BlockIdle dockado nativamente no IdleNav (zero overlay no jogo):** painel de Métricas & Craft movido para `src/blockidle_panel.html` via WebView2 dedicado (`https://idlenav.local/panel.html`, perfil `idlenav_panel`) compartilhando a coluna lateral direita com o Inspetor (`50/50` ou `100%`, toggle `BlockIdle` / `Ctrl+M`), alimentado via `WebMessage` (`bi_estado` / `bi_catalog`) pela extensão `v2.1.0` sem desenhar nada sobre a janela do jogo. |
+| Atual (`v2.1.1`) | **Correção do leak GPU/RAM + Sem MSAA + `★ Meu Perfil`:** pacing `rAF` 100% sincronizado com `nativeRAF` (`BeginMainFrame` + fallback na bandeja), interceptação de `window.__renderizador` vencendo `GRAF_LEVE` no modo Grade, `preserveDrawingBuffer` inicialmente desligado quando `Static: OFF`, flags `--gpu-rasterization-msaa-sample-count=0 --disable-canvas-aa --disable-2d-canvas-clip-aa` (`disable_gpu_msaa`) + hook WebGL sem MSAA, zero IPC/heap da extensão com painel fechado e `SavedPerfProfile` salvando/restaurando Global + overrides individuais de todas as contas. |
 
 ---
 
@@ -59,9 +60,9 @@ O repositório contém dois componentes integrados voltados para rodar múltipla
 ### Extensão BlockIdle (`extensions/blockidle-estado-extensao/`)
 | Arquivo | Função |
 |---|---|
-| `v2/manifest.json` | Manifesto MV3 (`v2.1.0`), `matches: ["https://blockidle.io/*"]`, `run_at: "document_start"`, `world: "MAIN"`, carregando `["catalog_fallback.js", "content.js"]`. |
+| `v2/manifest.json` | Manifesto MV3 (`v2.1.1`), `matches: ["https://blockidle.io/*"]`, `run_at: "document_start"`, `world: "MAIN"`, carregando `["catalog_fallback.js", "content.js"]`. |
 | `v2/catalog_fallback.js` | Snapshot pré-gerado (~237 KB) com **971 receitas** e **1.705 nomes** em `window.__biExtStaticCatalog` para inicialização em `0ms` compatível com CSP. |
-| `v2/content.js` | Script principal (~78 KB): interceptação passiva de `window.fetch` em `/api/estado`. Dentro do IdleNav (`isIdleNavHost`), envia `bi_estado` e `bi_catalog` via `window.chrome.webview.postMessage` **sem criar nenhum overlay sobre o jogo**; fora do IdleNav (Chrome/Edge standalone), mantém o painel retrátil + Mini-HUD. |
+| `v2/content.js` | Script principal (~78 KB): interceptação passiva de `window.fetch` em `/api/estado`. Dentro do IdleNav (`isIdleNavHost`), envia `bi_estado` e `bi_catalog` apenas quando `__idlenavPanelOpen === true` (zero IPC e sem hidratar catálogo no heap do jogo quando painel fechado); fora do IdleNav (Chrome/Edge standalone), mantém o painel retrátil + Mini-HUD. |
 | `v2/README.md` | Documentação específica da extensão `v2.0.1`. |
 | `old/v1/*` | Cópia intacta da versão 1 original (botão flutuante simples de copiar estado). **Não remover.** |
 
@@ -81,10 +82,10 @@ O repositório contém dois componentes integrados voltados para rodar múltipla
    - `--disable-backgrounding-occluded-windows`
    - `--disable-features=CalculateNativeWinOcclusion,BackForwardCache,Translate,MediaRouter` (+ `,msWebOOUI,msPdfOOUI,msSmartScreenProtection` quando `disable_edge_ooui_features = true`)
    - `--autoplay-policy=no-user-gesture-required`
-   - Opcionais de memória/áudio: `--disk-cache-size=33554432 --media-cache-size=16777216 --gpu-program-cache-size-kb=16384` (`low_gpu_cache`), `--js-flags="--optimize-for-size"` (`optimize_v8_memory`), `--mute-audio` (`disable_engine_audio`, exige reinício).
+   - Opcionais de memória/áudio/MSAA: `--disk-cache-size=33554432 --media-cache-size=16777216 --gpu-program-cache-size-kb=16384` (`low_gpu_cache`), `--js-flags="--optimize-for-size"` (`optimize_v8_memory`), `--mute-audio` (`disable_engine_audio`), `--gpu-rasterization-msaa-sample-count=0 --disable-canvas-aa --disable-2d-canvas-clip-aa` (`disable_gpu_msaa`).
 2. **Proibido `SetIsVisible(false)` em contas ligadas:** no layout `Focus`, abas em segundo plano são empilhadas via Z-order (`HWND_BOTTOM` atrás da conta em foco), mantendo bounds válidos para o Chromium continuar rodando loops do jogo.
 3. **Minimização para Tray sem suspender DWM:** a janela principal é movida para fora da tela mantendo `WS_VISIBLE` ativo (sem `SW_MINIMIZE` / `SW_HIDE`).
-4. **Keep-alive em JS (`src/keep_alive.js`):** define `document.hidden = false`, `visibilityState = "visible"`, `hasFocus() = true`, bloqueia eventos `visibilitychange`, `pagehide`, `freeze` e `blur` no nível de `window`/`document` (inputs continuam funcionando normalmente), e mantém fallback de `setInterval` quando `requestAnimationFrame` nativo estagna.
+4. **Keep-alive em JS (`src/keep_alive.js`):** define `document.hidden = false`, `visibilityState = "visible"`, `hasFocus() = true`, bloqueia eventos `visibilitychange`, `pagehide`, `freeze` e `blur` no nível de `window`/`document`, mantém pacing de `requestAnimationFrame` alinhado ao `nativeRAF` (`BeginMainFrame`, sem leak no `gpu-process`, com watchdog `setInterval` só na bandeja) e intercepta `window.__renderizador` (Three.js) para respeitar `144p..1080p` mesmo com `GRAF_LEVE`.
 
 ### 4.3 Perfis de Desempenho e Regras de Precedência
 Valores configurados em `AppConfig::apply_profile()` (`src/config.rs`):
@@ -98,7 +99,7 @@ Valores configurados em `AppConfig::apply_profile()` (`src/config.rs`):
 | `Custom` | manual | manual | manual | manual | manual | manual | manual |
 
 **Regras exatas de precedência por conta (`src/main.rs`):**
-- **Global `[G]` vs Individual `[Ind]`:** uma conta só aplica seus campos `custom_*` (`Option<...>`) se **`custom_perf_enabled == true`**. Caso contrário (`[G]`), obedece 100% às configurações globais (sem apagar seus valores individuais salvos). O botão **Aplicar Global em Todas** limpa overrides de todas as contas.
+- **Global `[G]` vs Individual `[Ind]` + `★ Meu Perfil`:** uma conta só aplica seus campos `custom_*` (`Option<...>`) se **`custom_perf_enabled == true`**. O botão **Salvar Atual** em `Desempenho` grava o conjunto completo (todos os campos globais + `engine` + flags `[G]/[Ind]` e overrides individuais de cada conta) em `saved_profile`, podendo ser restaurado com **★ Meu Perfil**.
 - **Click-to-Focus + Retorno Automático:** `is_live_focused` é verdadeiro apenas quando `app_window_active && !in_tray && (focused_webview_id == id || is_detached)`. Ao clicar fora da WebView ou minimizar/desativar a janela (`WM_ACTIVATE(WA_INACTIVE)`), o app recoloca automaticamente a conta no ritmo econômico de fundo/Static Frame.
 - **Qualidade 3D (`RenderQuality`):** `Native` (0) ou altura fixa (`144..1080`). `keep_alive.js` ajusta `window.devicePixelRatio = clamp(height / innerHeight, 0.15, nativeDpr)` e dispara `resize` para o renderer Three.js/WebGL reduzir o framebuffer; abaixo de `480p` aplica `imageRendering = "pixelated"`.
 - **Static Frame WebGL:** quando `static_secs > 0`, `keep_alive.js` bloqueia `clear`, `drawArrays`, `drawElements`, `drawArraysInstanced`, `drawElementsInstanced` e `drawRangeElements` fora da janela de atualização (`staticIntervalMs`), liberando 1 frame imediato em `pointerdown`/`keydown` ou após `N` segundos. **`preserveDrawingBuffer: true`** só é ativado quando Static Frame é usado (`desired_static > 0`), economizando VRAM quando desligado. Se `static_sleep_hud == true` e a conta não tiver `custom_fps`, força `fps = 1` durante o congelamento.

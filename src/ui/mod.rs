@@ -1840,6 +1840,40 @@ impl UiRenderer {
         self.draw_button_row(x, y, w, 24, 4, &p_row2);
         y += 28;
 
+        let p_row3: [(&str, UiAction, bool, &str); 2] = [
+            (
+                if config.saved_profile.is_some() {
+                    "★ Meu Perfil"
+                } else {
+                    "★ Meu Perfil (vazio)"
+                },
+                UiAction::ApplySavedProfile,
+                config.perf_profile == PerformanceProfile::Custom
+                    && config.saved_profile.is_some(),
+                "Restaura o perfil personalizado salvo (Global + individuais das contas)",
+            ),
+            (
+                "Salvar Atual",
+                UiAction::SaveCurrentProfile,
+                false,
+                "Salva Global + ajustes individuais de todas as contas neste perfil",
+            ),
+        ];
+        self.draw_button_row(x, y, w, 24, 4, &p_row3);
+        y += 26;
+
+        if let Some(summary) = config.saved_profile_summary() {
+            self.draw_text(
+                &format!("Salvo: {summary}"),
+                Rect::new(x, y, w, 15),
+                &self.formats.f11_reg,
+                &self.brushes.text_muted,
+            );
+            y += 16;
+        } else {
+            y += 2;
+        }
+
         let force_btn = Rect::new(x, y, w, 22);
         let force_hov = self.push_zone(
             force_btn,
@@ -2017,24 +2051,29 @@ impl UiRenderer {
         self.draw_button_row(x, y, w, 23, 4, &e_row2);
         y += 27;
 
-        let ooui_btn = Rect::new(x, y, w, 23);
-        let ooui_hov = self.push_zone(
-            ooui_btn,
-            UiAction::ToggleEngineDisableEdgeOoui,
-            "Desativa msWebOOUI, msPdfOOUI e SmartScreen (como blockidle.exe — aplica ao reiniciar)",
-        );
-        self.draw_button(
-            ooui_btn,
-            if config.engine.disable_edge_ooui_features {
-                "Sem OOUI/PDF/SmartScreen*: ON"
-            } else {
-                "Sem OOUI/PDF/SmartScreen*: OFF"
-            },
-            &self.formats.f11_semi_center,
-            false,
-            ooui_hov,
-            config.engine.disable_edge_ooui_features,
-        );
+        let e_row3: [(&str, UiAction, bool, &str); 2] = [
+            (
+                if config.engine.disable_edge_ooui_features {
+                    "Sem OOUI/PDF*: ON"
+                } else {
+                    "Sem OOUI/PDF*: OFF"
+                },
+                UiAction::ToggleEngineDisableEdgeOoui,
+                config.engine.disable_edge_ooui_features,
+                "Desativa msWebOOUI, msPdfOOUI e SmartScreen (aplica ao reiniciar)",
+            ),
+            (
+                if config.engine.disable_gpu_msaa {
+                    "Sem MSAA GPU*: ON"
+                } else {
+                    "Sem MSAA GPU*: OFF"
+                },
+                UiAction::ToggleEngineDisableGpuMsaa,
+                config.engine.disable_gpu_msaa,
+                "Desativa MSAA na GPU/Canvas (--gpu-rasterization-msaa-sample-count=0 — aplica ao reiniciar)",
+            ),
+        ];
+        self.draw_button_row(x, y, w, 23, 4, &e_row3);
         y += 26;
 
         let engine_note = if engine_restart_needed {

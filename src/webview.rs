@@ -155,6 +155,33 @@ impl EventSink {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct AccountInitPolicy {
+    pub target_fps: u32,
+    pub zoom_pct: u32,
+    pub render_quality_height: u32,
+    pub eco_webgl: bool,
+    pub static_interval_ms: u32,
+    pub preserve_buffer: bool,
+    pub muted: bool,
+    pub panel_open: bool,
+}
+
+impl Default for AccountInitPolicy {
+    fn default() -> Self {
+        Self {
+            target_fps: 10,
+            zoom_pct: 100,
+            render_quality_height: 360,
+            eco_webgl: true,
+            static_interval_ms: 0,
+            preserve_buffer: false,
+            muted: true,
+            panel_open: false,
+        }
+    }
+}
+
 struct AccountRuntimeEntry {
     generation: u64,
     container_hwnd: HWND,
@@ -172,6 +199,7 @@ struct AccountRuntimeEntry {
     static_interval_ms: Rc<Cell<u32>>,
     preserve_buffer: Rc<Cell<bool>>,
     muted: Rc<Cell<bool>>,
+    panel_open: Rc<Cell<bool>>,
     popout_hwnd: Rc<Cell<isize>>,
     detached: Arc<AtomicBool>,
 }
@@ -303,6 +331,7 @@ impl WebViewManager {
         url: &str,
         parent_hwnd: HWND,
         rect: Rect,
+        init: AccountInitPolicy,
     ) -> windows_core::Result<()> {
         self.stop_account(account_id);
 
@@ -318,13 +347,14 @@ impl WebViewManager {
         self.next_generation = self.next_generation.wrapping_add(1).max(1);
 
         let controller_cell = Rc::new(RefCell::new(None));
-        let target_fps_cell = Rc::new(Cell::new(10));
-        let zoom_pct_cell = Rc::new(Cell::new(100));
-        let quality_height_cell = Rc::new(Cell::new(360));
-        let eco_webgl_cell = Rc::new(Cell::new(true));
-        let static_ms_cell = Rc::new(Cell::new(0));
-        let preserve_buf_cell = Rc::new(Cell::new(true));
-        let muted_cell = Rc::new(Cell::new(true));
+        let target_fps_cell = Rc::new(Cell::new(init.target_fps));
+        let zoom_pct_cell = Rc::new(Cell::new(init.zoom_pct.clamp(50, 150)));
+        let quality_height_cell = Rc::new(Cell::new(init.render_quality_height));
+        let eco_webgl_cell = Rc::new(Cell::new(init.eco_webgl));
+        let static_ms_cell = Rc::new(Cell::new(init.static_interval_ms));
+        let preserve_buf_cell = Rc::new(Cell::new(init.preserve_buffer));
+        let muted_cell = Rc::new(Cell::new(init.muted));
+        let panel_open_cell = Rc::new(Cell::new(init.panel_open));
         {
             let mut map = self.accounts.borrow_mut();
             map.insert(
@@ -346,6 +376,7 @@ impl WebViewManager {
                     static_interval_ms: Rc::clone(&static_ms_cell),
                     preserve_buffer: Rc::clone(&preserve_buf_cell),
                     muted: Rc::clone(&muted_cell),
+                    panel_open: Rc::clone(&panel_open_cell),
                     popout_hwnd: Rc::new(Cell::new(0)),
                     detached: Arc::new(AtomicBool::new(false)),
                 },
@@ -440,13 +471,14 @@ impl WebViewManager {
         url: &str,
         parent_hwnd: HWND,
         rect: Rect,
+        init: AccountInitPolicy,
     ) -> windows_core::Result<()> {
         self.stop_account(account_id);
         self.events.emit(WebViewEvent::HistoryNote {
             account_id: account_id.to_string(),
             message: "Otimização manual: processo WebView2 reiniciado".to_string(),
         });
-        self.start_account(account_id, profile_name, url, parent_hwnd, rect)
+        self.start_account(account_id, profile_name, url, parent_hwnd, rect, init)
     }
 
     /// Triggers V8 heap garbage collection via CDP without reloading the page.
@@ -597,6 +629,24 @@ impl WebViewManager {
         if let Some(wv) = wv_opt {
             apply_native_mute(&wv, muted);
             apply_muted_script(&wv, muted);
+        }
+    }
+
+    pub fn set_all_accounts_panel_open(&self, open: bool) {
+        let targets: Vec<ICoreWebView2> = {
+            let map = self.accounts.borrow();
+            map.values()
+                .filter_map(|entry| {
+                    if entry.panel_open.get() == open {
+                        return None;
+                    }
+                    entry.panel_open.set(open);
+                    entry.webview.clone()
+                })
+                .collect()
+        };
+        for wv in targets {
+            apply_panel_open_script(&wv, open);
         }
     }
 
@@ -1579,10 +1629,13 @@ fn on_account_controller_created(
                     e.eco_webgl.get(),
                     e.static_interval_ms.get(),
                     e.muted.get(),
+                    e.panel_open.get(),
                 )
             });
-        if let (Some((ctrl_opt, fps, zoom_pct, quality_h, eco_webgl, static_ms, muted)), Some(wv)) =
-            (policy, wv_opt)
+        if let (
+            Some((ctrl_opt, fps, zoom_pct, quality_h, eco_webgl, static_ms, muted, panel_open)),
+            Some(wv),
+        ) = (policy, wv_opt)
         {
             if let Some(c) = ctrl_opt {
                 unsafe {
@@ -1594,6 +1647,7 @@ fn on_account_controller_created(
             apply_render_quality_script(&wv, quality_h, eco_webgl);
             apply_static_interval_script(&wv, static_ms);
             apply_muted_script(&wv, muted);
+            apply_panel_open_script(&wv, panel_open);
         }
         Ok(())
     }));
@@ -1686,6 +1740,7 @@ fn on_account_controller_created(
         initial_static_ms,
         initial_preserve_buf,
         initial_muted,
+        initial_panel_open,
     ) = {
         let mut map = accounts.borrow_mut();
         let Some(entry) = map.get_mut(account_id) else {
@@ -1720,6 +1775,7 @@ fn on_account_controller_created(
             entry.static_interval_ms.get(),
             entry.preserve_buffer.get(),
             muted,
+            entry.panel_open.get(),
         )
     };
 
@@ -1731,6 +1787,7 @@ fn on_account_controller_created(
          window.__idlenavInitialStaticMs = {initial_static_ms};\n\
          window.__idlenavPreserveBuffer = {initial_preserve_buf};\n\
          window.__idlenavInitialMuted = {initial_muted};\n\
+         window.__idlenavInitialPanelOpen = {initial_panel_open};\n\
          {KEEP_ALIVE_SCRIPT}"
     );
     let js_w = to_wide(&bootstrap_script);
@@ -1960,6 +2017,15 @@ fn apply_static_interval_script(webview: &ICoreWebView2, interval_ms: u32) {
 
 fn apply_muted_script(webview: &ICoreWebView2, muted: bool) {
     let script = format!("window.__idlenavSetMuted && window.__idlenavSetMuted({muted});");
+    let script_w = to_wide(&script);
+    let handler = ExecuteScriptCompletedHandler::create(Box::new(|_res, _json| Ok(())));
+    unsafe {
+        let _ = webview.ExecuteScript(PCWSTR(script_w.as_ptr()), &handler);
+    }
+}
+
+fn apply_panel_open_script(webview: &ICoreWebView2, open: bool) {
+    let script = format!("window.__idlenavSetPanelOpen && window.__idlenavSetPanelOpen({open});");
     let script_w = to_wide(&script);
     let handler = ExecuteScriptCompletedHandler::create(Box::new(|_res, _json| Ok(())));
     unsafe {

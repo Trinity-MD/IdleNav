@@ -43,7 +43,22 @@
     document.addEventListener("blur", blockWindowAndDocEvent, true);
 
     // -------------------------------------------------------------------------
-    // 1. WebGL Quality (144p..1080p / Native), Low-Power, & Static Frame Freeze
+    // 0. Docked Game Panel visibility bridge for extensions (0 IPC when closed)
+    // -------------------------------------------------------------------------
+    window.__idlenavPanelOpen = window.__idlenavInitialPanelOpen === true;
+    window.__idlenavSetPanelOpen = function (open) {
+        const next = !!open;
+        if (window.__idlenavPanelOpen === next) {
+            return;
+        }
+        window.__idlenavPanelOpen = next;
+        try {
+            window.dispatchEvent(new CustomEvent("__idlenav_panel_open", { detail: next }));
+        } catch (_) {}
+    };
+
+    // -------------------------------------------------------------------------
+    // 1. WebGL Quality (144p..1080p / Native), No-MSAA, Static Frame & Renderer Hook
     // -------------------------------------------------------------------------
     const nativeDprDesc = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
     const nativeDpr =
@@ -68,6 +83,7 @@
     let forceNextStaticFrame = true;
     const trackedCanvases = [];
     const trackedAudioContexts = [];
+    let activeThreeRenderer = null;
 
     function getBaseDpr() {
         return nativeDprDesc && typeof nativeDprDesc.get === "function"
@@ -75,21 +91,23 @@
             : nativeDpr;
     }
 
+    function computeTargetDpr() {
+        const base = getBaseDpr();
+        if (qualityHeight > 0) {
+            const vh = Math.max(
+                1,
+                window.innerHeight ||
+                    (document.documentElement && document.documentElement.clientHeight) ||
+                    720
+            );
+            return Math.max(0.15, Math.min(base, qualityHeight / vh));
+        }
+        return base;
+    }
+
     try {
         Object.defineProperty(window, "devicePixelRatio", {
-            get: () => {
-                const base = getBaseDpr();
-                if (qualityHeight > 0) {
-                    const vh = Math.max(
-                        1,
-                        window.innerHeight ||
-                            (document.documentElement && document.documentElement.clientHeight) ||
-                            720
-                    );
-                    return Math.max(0.15, Math.min(base, qualityHeight / vh));
-                }
-                return base;
-            },
+            get: computeTargetDpr,
             configurable: true,
         });
     } catch (_) {}
@@ -102,6 +120,66 @@
             qualityHeight > 0 && qualityHeight <= 480 ? "pixelated" : "";
     }
 
+    function applyRenderQualityToThreeRenderer(r) {
+        if (!r || typeof r.setPixelRatio !== "function") {
+            return;
+        }
+        try {
+            const target = computeTargetDpr();
+            r.setPixelRatio(target);
+            if (typeof r.setSize === "function" && window.innerWidth > 0 && window.innerHeight > 0) {
+                r.setSize(window.innerWidth, window.innerHeight, false);
+            }
+        } catch (_) {}
+    }
+
+    function patchThreeRenderer(r) {
+        if (!r || typeof r !== "object" || r.__idlenavPatched) {
+            return;
+        }
+        r.__idlenavPatched = true;
+        activeThreeRenderer = r;
+
+        // Defeat game-side GRAF_LEVE hardcoding `setPixelRatio(1)` in small Grid tiles.
+        if (typeof r.setPixelRatio === "function") {
+            const origSetPixelRatio = r.setPixelRatio.bind(r);
+            r.setPixelRatio = function (val) {
+                const eff = qualityHeight > 0
+                    ? Math.min(Number(val) || 1, computeTargetDpr())
+                    : val;
+                return origSetPixelRatio(eff);
+            };
+        }
+
+        // Skip full Three.js scene traversal/matrix updates on frozen Static Frame ticks.
+        if (typeof r.render === "function") {
+            const origRender = r.render.bind(r);
+            r.render = function () {
+                if (staticIntervalMs > 0 && !allowWebGlDraw) {
+                    return;
+                }
+                return origRender.apply(this, arguments);
+            };
+        }
+
+        applyRenderQualityToThreeRenderer(r);
+    }
+
+    try {
+        let backingRenderer = window.__renderizador;
+        if (backingRenderer) {
+            patchThreeRenderer(backingRenderer);
+        }
+        Object.defineProperty(window, "__renderizador", {
+            get: () => backingRenderer,
+            set: (val) => {
+                backingRenderer = val;
+                patchThreeRenderer(val);
+            },
+            configurable: true,
+        });
+    } catch (_) {}
+
     function refreshAllTrackedCanvases() {
         for (let i = trackedCanvases.length - 1; i >= 0; i--) {
             const c = trackedCanvases[i].deref ? trackedCanvases[i].deref() : null;
@@ -110,6 +188,9 @@
             } else {
                 applyCanvasStyle(c);
             }
+        }
+        if (activeThreeRenderer) {
+            applyRenderQualityToThreeRenderer(activeThreeRenderer);
         }
     }
 
@@ -123,9 +204,7 @@
                 }
                 if (ecoWebGl) {
                     merged.powerPreference = "low-power";
-                    if (qualityHeight > 0) {
-                        merged.antialias = false;
-                    }
+                    merged.antialias = false;
                 }
                 const gl = origGetContext.call(this, type, merged);
                 if (gl && !gl.__idlenavWrapped) {
@@ -134,6 +213,19 @@
                         trackedCanvases.push(new WeakRef(this));
                     }
                     applyCanvasStyle(this);
+
+                    if (typeof gl.renderbufferStorageMultisample === "function") {
+                        const origMs = gl.renderbufferStorageMultisample;
+                        gl.renderbufferStorageMultisample = function () {
+                            if (ecoWebGl && arguments.length >= 2 && Number(arguments[1]) > 0) {
+                                const args = Array.prototype.slice.call(arguments);
+                                args[1] = 0;
+                                return origMs.apply(this, args);
+                            }
+                            return origMs.apply(this, arguments);
+                        };
+                    }
+
                     for (const m of [
                         "clear",
                         "drawArrays",
@@ -252,17 +344,17 @@
     }
 
     // -------------------------------------------------------------------------
-    // 2. Smart requestAnimationFrame pacing + Static Snapshot Gate + Fallback
+    // 2. VSync-aligned requestAnimationFrame Pacing + Tray Fallback Watchdog
     // -------------------------------------------------------------------------
     const nativeRAF = window.requestAnimationFrame.bind(window);
     const nativeCancelRAF = window.cancelAnimationFrame.bind(window);
     const pendingCallbacks = new Map();
     let nextHandle = 1;
     let targetFps = typeof window.__idlenavInitialFps === "number" ? window.__idlenavInitialFps : 10;
-    let lastNativeTick = performance.now();
     let lastPacedFlush = 0;
-    let pacedTimerId = 0;
-    let nativeWatchdogId = 0;
+    let masterNativeRafId = 0;
+    let watchdogTimerId = 0;
+    let lastMasterRafTs = performance.now();
 
     function flushPending(timestamp) {
         if (pendingCallbacks.size === 0) {
@@ -283,9 +375,6 @@
         const batch = Array.from(pendingCallbacks.entries());
         pendingCallbacks.clear();
         for (const [, entry] of batch) {
-            if (entry.nativeId) {
-                nativeCancelRAF(entry.nativeId);
-            }
             try {
                 entry.callback(timestamp);
             } catch (_) {}
@@ -296,39 +385,50 @@
         }
     }
 
-    function ensureNativeWatchdog() {
-        if (nativeWatchdogId || targetFps > 0) {
+    function onPacedTick(timestamp, fromWatchdog) {
+        if (pendingCallbacks.size === 0) {
             return;
         }
-        nativeWatchdogId = setInterval(() => {
-            if (targetFps > 0 || pendingCallbacks.size === 0) {
-                clearInterval(nativeWatchdogId);
-                nativeWatchdogId = 0;
-                return;
-            }
-            const now = performance.now();
-            if (now - lastNativeTick > 120) {
-                flushPending(now);
-            }
-        }, 50);
+        if (targetFps <= 0) {
+            lastPacedFlush = timestamp;
+            flushPending(timestamp);
+            return;
+        }
+        const minInterval = Math.max(16, 1000 / targetFps);
+        if (lastPacedFlush === 0 || timestamp - lastPacedFlush >= minInterval - 2) {
+            lastPacedFlush = timestamp;
+            flushPending(timestamp);
+        } else if (!fromWatchdog) {
+            ensureMasterPump();
+        }
     }
 
-    function schedulePacedFlush() {
-        if (pacedTimerId || pendingCallbacks.size === 0 || targetFps <= 0) {
+    function ensureMasterPump() {
+        if (pendingCallbacks.size === 0) {
             return;
         }
-        const minInterval = Math.max(16, Math.round(1000 / targetFps));
-        const now = performance.now();
-        const delay = Math.max(0, minInterval - (now - lastPacedFlush));
-        pacedTimerId = setTimeout(() => {
-            pacedTimerId = 0;
-            if (targetFps <= 0 || pendingCallbacks.size === 0) {
-                return;
-            }
-            const ts = performance.now();
-            lastPacedFlush = ts;
-            flushPending(ts);
-        }, delay);
+        if (!masterNativeRafId) {
+            masterNativeRafId = nativeRAF((timestamp) => {
+                masterNativeRafId = 0;
+                lastMasterRafTs = performance.now();
+                onPacedTick(timestamp, false);
+            });
+        }
+        if (!watchdogTimerId) {
+            watchdogTimerId = setInterval(() => {
+                if (pendingCallbacks.size === 0) {
+                    clearInterval(watchdogTimerId);
+                    watchdogTimerId = 0;
+                    return;
+                }
+                const now = performance.now();
+                const minInterval = targetFps > 0 ? Math.max(16, 1000 / targetFps) : 16;
+                const staleMs = Math.max(350, minInterval * 2.5);
+                if (now - lastMasterRafTs > staleMs) {
+                    onPacedTick(now, true);
+                }
+            }, 250);
+        }
     }
 
     window.__idlenavSetTargetFps = function (fps) {
@@ -338,23 +438,8 @@
             return;
         }
         targetFps = nextFps;
-        if (pacedTimerId) {
-            clearTimeout(pacedTimerId);
-            pacedTimerId = 0;
-        }
-        if (nativeWatchdogId && targetFps > 0) {
-            clearInterval(nativeWatchdogId);
-            nativeWatchdogId = 0;
-        }
         if (pendingCallbacks.size > 0) {
-            if (targetFps > 0) {
-                schedulePacedFlush();
-            } else {
-                const now = performance.now();
-                lastNativeTick = now;
-                flushPending(now);
-                ensureNativeWatchdog();
-            }
+            ensureMasterPump();
         }
     };
 
@@ -363,33 +448,22 @@
             return nativeRAF(callback);
         }
         const handle = nextHandle++;
-        const entry = { callback, nativeId: 0 };
-        pendingCallbacks.set(handle, entry);
-
-        if (targetFps > 0) {
-            schedulePacedFlush();
-        } else {
-            entry.nativeId = nativeRAF((timestamp) => {
-                lastNativeTick = performance.now();
-                if (!pendingCallbacks.delete(handle)) {
-                    return;
-                }
-                callback(timestamp);
-            });
-            ensureNativeWatchdog();
-        }
+        pendingCallbacks.set(handle, { callback });
+        ensureMasterPump();
         return handle;
     };
 
     window.cancelAnimationFrame = function (handle) {
-        const entry = pendingCallbacks.get(handle);
-        if (entry) {
-            pendingCallbacks.delete(handle);
-            if (entry.nativeId) {
-                nativeCancelRAF(entry.nativeId);
+        pendingCallbacks.delete(handle);
+        if (pendingCallbacks.size === 0) {
+            if (masterNativeRafId) {
+                nativeCancelRAF(masterNativeRafId);
+                masterNativeRafId = 0;
             }
-            return;
+            if (watchdogTimerId) {
+                clearInterval(watchdogTimerId);
+                watchdogTimerId = 0;
+            }
         }
-        nativeCancelRAF(handle);
     };
 })();

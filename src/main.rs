@@ -28,7 +28,7 @@ use tray::{create_app_icon, TrayCommand, TrayManager, WM_TRAY_ICON};
 use ui::dialogs::{pick_extension_folder, show_account_dialog, show_error_box};
 use ui::layout::{compute_layout, AppLayout, Rect};
 use ui::UiRenderer;
-use webview::{WebViewEvent, WebViewManager, WM_APP_WEBVIEW_EVENT};
+use webview::{AccountInitPolicy, WebViewEvent, WebViewManager, WM_APP_WEBVIEW_EVENT};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT,
     POINT, RECT, WPARAM,
@@ -221,7 +221,7 @@ struct AppState {
     last_trim_tick: Instant,
     last_auto_opt_by_acc: HashMap<String, Instant>,
     account_last_estado: HashMap<String, String>,
-    latest_live_catalog: Option<serde_json::Value>,
+    latest_live_catalog: Option<String>,
     force_exit: bool,
     mouse_tracked: bool,
     startup_accounts_started: bool,
@@ -352,6 +352,7 @@ impl AppState {
         let panel_visible = eff_game_panel && !self.tray.is_in_tray();
         self.webview
             .sync_game_panel(self.current_layout.game_panel_rect, panel_visible);
+        self.webview.set_all_accounts_panel_open(panel_visible);
     }
 
     fn account_name_by_id(&self, account_id: &str) -> String {
@@ -497,6 +498,53 @@ impl AppState {
         }
     }
 
+    fn initial_policy_for_account(&self, acc: &AccountConfig) -> AccountInitPolicy {
+        let ind = acc.custom_perf_enabled;
+        let zoom_pct = if ind {
+            acc.custom_zoom_pct.unwrap_or(self.config.global_zoom_pct)
+        } else {
+            self.config.global_zoom_pct
+        };
+        let render_quality = if ind {
+            acc.custom_render_quality
+                .unwrap_or(self.config.global_render_quality)
+        } else {
+            self.config.global_render_quality
+        };
+        let muted = if ind {
+            acc.custom_muted.unwrap_or(self.config.global_muted)
+        } else {
+            self.config.global_muted
+        };
+        let desired_static = if ind {
+            acc.custom_static_frame_secs
+                .unwrap_or(self.config.global_static_frame_secs)
+        } else {
+            self.config.global_static_frame_secs
+        };
+        let fps = if ind && acc.custom_fps.is_some() {
+            acc.custom_fps.unwrap_or(self.config.global_active_fps)
+        } else if self.config.eco_mode {
+            if desired_static > 0 && self.config.static_sleep_hud {
+                1
+            } else {
+                self.config.global_background_fps
+            }
+        } else {
+            0
+        };
+        AccountInitPolicy {
+            target_fps: fps,
+            zoom_pct: zoom_pct.clamp(50, 150),
+            render_quality_height: render_quality.target_height(),
+            eco_webgl: self.config.engine.eco_webgl_context,
+            static_interval_ms: desired_static.saturating_mul(1000),
+            preserve_buffer: desired_static > 0,
+            muted,
+            panel_open: self.config.game_panel_visible && !self.tray.is_in_tray(),
+        }
+    }
+
     fn tile_rect_for(&self, account_id: &str) -> Rect {
         self.current_layout
             .tiles
@@ -523,7 +571,7 @@ impl AppState {
             return;
         };
 
-        let (profile, url, name) = {
+        let (profile, url, name, init_policy) = {
             let acc = &mut self.accounts[idx];
             acc.status = AccountStatus::Starting;
             acc.started_at = None;
@@ -534,6 +582,7 @@ impl AppState {
                 acc.config.profile_name.clone(),
                 acc.config.url.clone(),
                 acc.config.name.clone(),
+                self.initial_policy_for_account(&self.accounts[idx].config),
             )
         };
 
@@ -541,7 +590,7 @@ impl AppState {
         let rect = self.tile_rect_for(account_id);
         if let Err(err) = self
             .webview
-            .start_account(account_id, &profile, &url, self.hwnd, rect)
+            .start_account(account_id, &profile, &url, self.hwnd, rect, init_policy)
         {
             log_info(&format!("Erro ao iniciar conta '{name}': {err}"));
             if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == account_id) {
@@ -581,6 +630,7 @@ impl AppState {
         let prev_ram = self.accounts[idx].ram_ws_mb;
         let profile = self.accounts[idx].config.profile_name.clone();
         let url = self.accounts[idx].config.url.clone();
+        let init_policy = self.initial_policy_for_account(&self.accounts[idx].config);
 
         {
             let acc = &mut self.accounts[idx];
@@ -593,10 +643,14 @@ impl AppState {
         }
 
         let rect = self.tile_rect_for(account_id);
-        if let Err(err) = self
-            .webview
-            .optimize_account(account_id, &profile, &url, self.hwnd, rect)
-        {
+        if let Err(err) = self.webview.optimize_account(
+            account_id,
+            &profile,
+            &url,
+            self.hwnd,
+            rect,
+            init_policy,
+        ) {
             if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == account_id) {
                 acc.status = AccountStatus::Error(err.to_string());
                 acc.push_history(format!("Falha ao recriar processo: {err}"));
@@ -737,13 +791,15 @@ impl AppState {
                     account_id,
                     payload,
                 } => {
-                    if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&payload) {
-                        let msg_type = val
-                            .get("type")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        if msg_type == "bi_estado" {
+                    if payload.starts_with("{\"type\":\"bi_catalog\"") {
+                        let catalog_json =
+                            payload.replacen("\"type\":\"bi_catalog\"", "\"type\":\"catalog\"", 1);
+                        if self.config.game_panel_visible {
+                            self.webview.post_game_panel_message(&catalog_json);
+                        }
+                        self.latest_live_catalog = Some(catalog_json);
+                    } else if payload.starts_with("{\"type\":\"bi_estado\"") {
+                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&payload) {
                             if let Some(raw) = val
                                 .get("raw")
                                 .and_then(|v| v.as_str())
@@ -751,30 +807,23 @@ impl AppState {
                             {
                                 self.account_last_estado
                                     .insert(account_id.clone(), raw.clone());
-                                let acc_name = self.account_name_by_id(&account_id);
-                                let msg = serde_json::json!({
-                                    "type": "estado",
-                                    "accountId": account_id,
-                                    "accountName": acc_name,
-                                    "raw": raw,
-                                });
-                                self.webview.post_game_panel_message(&msg.to_string());
+                                if self.config.game_panel_visible {
+                                    let acc_name = self.account_name_by_id(&account_id);
+                                    let msg = serde_json::json!({
+                                        "type": "estado",
+                                        "accountId": account_id,
+                                        "accountName": acc_name,
+                                        "raw": raw,
+                                    });
+                                    self.webview.post_game_panel_message(&msg.to_string());
+                                }
                             }
-                        } else if msg_type == "bi_catalog" {
-                            if let Some(obj) = val.as_object_mut() {
-                                obj.insert(
-                                    "type".to_string(),
-                                    serde_json::Value::String("catalog".to_string()),
-                                );
-                            }
-                            self.latest_live_catalog = Some(val.clone());
-                            self.webview.post_game_panel_message(&val.to_string());
                         }
                     }
                 }
                 WebViewEvent::GamePanelReady => {
                     if let Some(cat_msg) = &self.latest_live_catalog {
-                        self.webview.post_game_panel_message(&cat_msg.to_string());
+                        self.webview.post_game_panel_message(cat_msg);
                     }
                     let cached_entries: Vec<(String, String)> = self
                         .account_last_estado
@@ -1186,26 +1235,58 @@ impl AppState {
                 self.invalidate();
             }
             UiAction::ApplyPerformanceProfile(profile) => {
-                let prev_engine = (
-                    self.config.engine.low_gpu_cache,
-                    self.config.engine.optimize_v8_memory,
-                    self.config.engine.disable_engine_audio,
-                );
+                let prev_engine = self.config.engine.clone();
                 self.config.apply_profile(profile);
                 for acc in &mut self.accounts {
                     acc.config.custom_perf_enabled = false;
                 }
-                let next_engine = (
-                    self.config.engine.low_gpu_cache,
-                    self.config.engine.optimize_v8_memory,
-                    self.config.engine.disable_engine_audio,
-                );
-                if prev_engine != next_engine {
+                if prev_engine.low_gpu_cache != self.config.engine.low_gpu_cache
+                    || prev_engine.optimize_v8_memory != self.config.engine.optimize_v8_memory
+                    || prev_engine.disable_engine_audio != self.config.engine.disable_engine_audio
+                    || prev_engine.disable_edge_ooui_features
+                        != self.config.engine.disable_edge_ooui_features
+                    || prev_engine.disable_gpu_msaa != self.config.engine.disable_gpu_msaa
+                {
                     self.engine_restart_needed = true;
                 }
                 self.save_config();
                 self.sync_account_perf_policies();
                 self.invalidate();
+            }
+            UiAction::SaveCurrentProfile => {
+                let acc_cfgs: Vec<AccountConfig> =
+                    self.accounts.iter().map(|a| a.config.clone()).collect();
+                self.config.save_current_as_profile(&acc_cfgs);
+                if let Some(sel_id) = self.selected_id.as_deref() {
+                    if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == sel_id) {
+                        acc.push_history("Perfil personalizado salvo (Global + Individuais)");
+                    }
+                }
+                self.save_config();
+                self.invalidate();
+            }
+            UiAction::ApplySavedProfile => {
+                let prev_engine = self.config.engine.clone();
+                let mut acc_cfgs: Vec<AccountConfig> =
+                    self.accounts.iter().map(|a| a.config.clone()).collect();
+                if self.config.apply_saved_profile(&mut acc_cfgs) {
+                    for (acc, updated) in self.accounts.iter_mut().zip(acc_cfgs.into_iter()) {
+                        acc.config = updated;
+                    }
+                    if prev_engine.low_gpu_cache != self.config.engine.low_gpu_cache
+                        || prev_engine.optimize_v8_memory != self.config.engine.optimize_v8_memory
+                        || prev_engine.disable_engine_audio
+                            != self.config.engine.disable_engine_audio
+                        || prev_engine.disable_edge_ooui_features
+                            != self.config.engine.disable_edge_ooui_features
+                        || prev_engine.disable_gpu_msaa != self.config.engine.disable_gpu_msaa
+                    {
+                        self.engine_restart_needed = true;
+                    }
+                    self.save_config();
+                    self.sync_account_perf_policies();
+                    self.invalidate();
+                }
             }
             UiAction::ForceGlobalToAllAccounts => {
                 for acc in &mut self.accounts {
@@ -1353,6 +1434,12 @@ impl AppState {
             UiAction::ToggleEngineDisableEdgeOoui => {
                 self.config.engine.disable_edge_ooui_features =
                     !self.config.engine.disable_edge_ooui_features;
+                self.engine_restart_needed = true;
+                self.save_config();
+                self.invalidate();
+            }
+            UiAction::ToggleEngineDisableGpuMsaa => {
+                self.config.engine.disable_gpu_msaa = !self.config.engine.disable_gpu_msaa;
                 self.engine_restart_needed = true;
                 self.save_config();
                 self.invalidate();

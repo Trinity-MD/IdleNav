@@ -181,6 +181,8 @@ pub struct EngineConfig {
     pub disable_engine_audio: bool,
     #[serde(default = "default_true")]
     pub disable_edge_ooui_features: bool,
+    #[serde(default = "default_true")]
+    pub disable_gpu_msaa: bool,
 }
 
 impl Default for EngineConfig {
@@ -191,6 +193,7 @@ impl Default for EngineConfig {
             optimize_v8_memory: true,
             disable_engine_audio: false,
             disable_edge_ooui_features: true,
+            disable_gpu_msaa: true,
         }
     }
 }
@@ -220,6 +223,11 @@ impl EngineConfig {
         }
         if self.disable_engine_audio {
             args.push("--mute-audio".to_string());
+        }
+        if self.disable_gpu_msaa {
+            args.push("--gpu-rasterization-msaa-sample-count=0".to_string());
+            args.push("--disable-canvas-aa".to_string());
+            args.push("--disable-2d-canvas-clip-aa".to_string());
         }
         args.join(" ")
     }
@@ -373,6 +381,72 @@ fn default_static_frame_secs() -> u32 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct SavedAccountPerf {
+    pub account_id: String,
+    pub custom_perf_enabled: bool,
+    pub custom_fps: Option<u32>,
+    pub custom_zoom_pct: Option<u32>,
+    pub custom_render_quality: Option<RenderQuality>,
+    pub custom_static_frame_secs: Option<u32>,
+    pub custom_muted: Option<bool>,
+}
+
+impl Default for SavedAccountPerf {
+    fn default() -> Self {
+        Self {
+            account_id: String::new(),
+            custom_perf_enabled: false,
+            custom_fps: None,
+            custom_zoom_pct: None,
+            custom_render_quality: None,
+            custom_static_frame_secs: None,
+            custom_muted: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedPerfProfile {
+    pub name: String,
+    pub eco_mode: bool,
+    pub global_active_fps: u32,
+    pub global_background_fps: u32,
+    pub global_tray_fps: u32,
+    pub global_zoom_pct: u32,
+    pub global_render_quality: RenderQuality,
+    pub global_static_frame_secs: u32,
+    pub global_static_scope: StaticFrameScope,
+    pub global_muted: bool,
+    pub static_sleep_hud: bool,
+    pub auto_trim_ram_enabled: bool,
+    pub engine: EngineConfig,
+    pub accounts: Vec<SavedAccountPerf>,
+}
+
+impl Default for SavedPerfProfile {
+    fn default() -> Self {
+        Self {
+            name: "Meu Perfil".to_string(),
+            eco_mode: true,
+            global_active_fps: DEFAULT_GLOBAL_ACTIVE_FPS,
+            global_background_fps: DEFAULT_GLOBAL_BACKGROUND_FPS,
+            global_tray_fps: DEFAULT_GLOBAL_TRAY_FPS,
+            global_zoom_pct: DEFAULT_ZOOM_PCT,
+            global_render_quality: RenderQuality::P360,
+            global_static_frame_secs: DEFAULT_STATIC_FRAME_SECS,
+            global_static_scope: StaticFrameScope::BackgroundOnly,
+            global_muted: true,
+            static_sleep_hud: true,
+            auto_trim_ram_enabled: false,
+            engine: EngineConfig::default(),
+            accounts: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppConfig {
     pub accounts: Vec<AccountConfig>,
     pub extensions: Vec<ExtensionConfig>,
@@ -413,6 +487,8 @@ pub struct AppConfig {
     pub ui_auto_mode: bool,
     #[serde(default)]
     pub engine: EngineConfig,
+    #[serde(default)]
+    pub saved_profile: Option<SavedPerfProfile>,
 }
 
 impl Default for AppConfig {
@@ -442,11 +518,103 @@ impl Default for AppConfig {
             auto_trim_ram_enabled: false,
             ui_auto_mode: true,
             engine: EngineConfig::default(),
+            saved_profile: None,
         }
     }
 }
 
 impl AppConfig {
+    pub fn save_current_as_profile(&mut self, accounts: &[AccountConfig]) {
+        let acc_snapshots = accounts
+            .iter()
+            .map(|a| SavedAccountPerf {
+                account_id: a.id.clone(),
+                custom_perf_enabled: a.custom_perf_enabled,
+                custom_fps: a.custom_fps,
+                custom_zoom_pct: a.custom_zoom_pct,
+                custom_render_quality: a.custom_render_quality,
+                custom_static_frame_secs: a.custom_static_frame_secs,
+                custom_muted: a.custom_muted,
+            })
+            .collect();
+        self.saved_profile = Some(SavedPerfProfile {
+            name: "Meu Perfil".to_string(),
+            eco_mode: self.eco_mode,
+            global_active_fps: self.global_active_fps,
+            global_background_fps: self.global_background_fps,
+            global_tray_fps: self.global_tray_fps,
+            global_zoom_pct: self.global_zoom_pct,
+            global_render_quality: self.global_render_quality,
+            global_static_frame_secs: self.global_static_frame_secs,
+            global_static_scope: self.global_static_scope,
+            global_muted: self.global_muted,
+            static_sleep_hud: self.static_sleep_hud,
+            auto_trim_ram_enabled: self.auto_trim_ram_enabled,
+            engine: self.engine.clone(),
+            accounts: acc_snapshots,
+        });
+        self.perf_profile = PerformanceProfile::Custom;
+    }
+
+    pub fn apply_saved_profile(&mut self, accounts: &mut [AccountConfig]) -> bool {
+        let Some(saved) = self.saved_profile.clone() else {
+            return false;
+        };
+        self.perf_profile = PerformanceProfile::Custom;
+        self.eco_mode = saved.eco_mode;
+        self.global_active_fps = saved.global_active_fps.clamp(1, 60);
+        self.global_background_fps = saved.global_background_fps.clamp(1, 60);
+        self.global_tray_fps = saved.global_tray_fps.clamp(1, 60);
+        self.global_zoom_pct = saved.global_zoom_pct.clamp(50, 150);
+        self.global_render_quality = saved.global_render_quality;
+        self.global_static_frame_secs = saved.global_static_frame_secs.clamp(0, 60);
+        self.global_static_scope = saved.global_static_scope;
+        self.global_muted = saved.global_muted;
+        self.static_sleep_hud = saved.static_sleep_hud;
+        self.auto_trim_ram_enabled = saved.auto_trim_ram_enabled;
+        self.engine = saved.engine;
+
+        for acc in accounts.iter_mut() {
+            if let Some(snap) = saved.accounts.iter().find(|s| s.account_id == acc.id) {
+                acc.custom_perf_enabled = snap.custom_perf_enabled;
+                acc.custom_fps = snap.custom_fps.map(|v| v.clamp(1, 60));
+                acc.custom_zoom_pct = snap.custom_zoom_pct.map(|v| v.clamp(50, 150));
+                acc.custom_render_quality = snap.custom_render_quality;
+                acc.custom_static_frame_secs =
+                    snap.custom_static_frame_secs.map(|v| v.clamp(0, 60));
+                acc.custom_muted = snap.custom_muted;
+            } else {
+                acc.custom_perf_enabled = false;
+            }
+        }
+        true
+    }
+
+    pub fn saved_profile_summary(&self) -> Option<String> {
+        let s = self.saved_profile.as_ref()?;
+        let ind_cnt = s.accounts.iter().filter(|a| a.custom_perf_enabled).count();
+        let fps_txt = if s.eco_mode {
+            format!("{}/{}", s.global_active_fps, s.global_background_fps)
+        } else {
+            "Livre".to_string()
+        };
+        let stat_txt = if s.global_static_frame_secs > 0 {
+            format!(" · Est {}s", s.global_static_frame_secs)
+        } else {
+            String::new()
+        };
+        let ind_txt = if ind_cnt > 0 {
+            format!(" · {ind_cnt} Ind")
+        } else {
+            String::new()
+        };
+        Some(format!(
+            "3D {} · FPS {fps_txt} · Zoom {}%{stat_txt}{ind_txt}",
+            s.global_render_quality.label(),
+            s.global_zoom_pct
+        ))
+    }
+
     pub fn apply_profile(&mut self, profile: PerformanceProfile) {
         self.perf_profile = profile;
         match profile {
@@ -465,6 +633,7 @@ impl AppConfig {
                 self.engine.eco_webgl_context = true;
                 self.engine.optimize_v8_memory = true;
                 self.engine.disable_edge_ooui_features = true;
+                self.engine.disable_gpu_msaa = true;
             }
             PerformanceProfile::IdleFarm => {
                 self.eco_mode = true;
@@ -481,6 +650,7 @@ impl AppConfig {
                 self.engine.eco_webgl_context = true;
                 self.engine.optimize_v8_memory = true;
                 self.engine.disable_edge_ooui_features = true;
+                self.engine.disable_gpu_msaa = true;
             }
             PerformanceProfile::Balanced => {
                 self.eco_mode = true;
@@ -494,6 +664,7 @@ impl AppConfig {
                 self.static_sleep_hud = false;
                 self.auto_trim_ram_enabled = false;
                 self.engine.eco_webgl_context = true;
+                self.engine.disable_gpu_msaa = true;
             }
             PerformanceProfile::Fluid => {
                 self.eco_mode = false;
@@ -507,6 +678,7 @@ impl AppConfig {
                 self.static_sleep_hud = false;
                 self.auto_trim_ram_enabled = false;
                 self.engine.eco_webgl_context = false;
+                self.engine.disable_gpu_msaa = false;
             }
             PerformanceProfile::Custom => {}
         }
@@ -738,16 +910,65 @@ mod tests {
         assert!(!legacy.auto_trim_ram_enabled);
         assert!(legacy.ui_auto_mode);
         assert!(legacy.engine.disable_edge_ooui_features);
+        assert!(legacy.engine.disable_gpu_msaa);
         assert!(!legacy.accounts[0].custom_perf_enabled);
         assert_eq!(legacy.accounts[0].custom_zoom_pct, None);
 
         let args_default = legacy.engine.build_browser_args();
         assert!(args_default.contains("msWebOOUI,msPdfOOUI,msSmartScreenProtection"));
+        assert!(args_default.contains("--gpu-rasterization-msaa-sample-count=0"));
+        assert!(args_default.contains("--disable-canvas-aa"));
 
         let mut engine_no_ooui = EngineConfig::default();
         engine_no_ooui.disable_edge_ooui_features = false;
+        engine_no_ooui.disable_gpu_msaa = false;
         let args_plain = engine_no_ooui.build_browser_args();
         assert!(!args_plain.contains("msWebOOUI"));
+        assert!(!args_plain.contains("--gpu-rasterization-msaa-sample-count=0"));
+    }
+
+    #[test]
+    fn saved_profile_captures_and_restores_global_and_individual_settings() {
+        let mut cfg = AppConfig::default();
+        let mut acc1 = AccountConfig::new("Dwinked", "https://blockidle.io/play", "G1");
+        let mut acc2 = AccountConfig::new("Pandora", "https://blockidle.io/play", "G1");
+
+        cfg.global_render_quality = RenderQuality::P144;
+        cfg.global_active_fps = 12;
+        cfg.global_background_fps = 2;
+        cfg.global_zoom_pct = 80;
+        cfg.global_muted = true;
+        acc2.custom_perf_enabled = true;
+        acc2.custom_fps = Some(30);
+        acc2.custom_render_quality = Some(RenderQuality::P720);
+        acc2.custom_zoom_pct = Some(60);
+
+        let initial_accounts = vec![acc1.clone(), acc2.clone()];
+        cfg.save_current_as_profile(&initial_accounts);
+        assert_eq!(cfg.perf_profile, PerformanceProfile::Custom);
+        assert!(cfg.saved_profile_summary().unwrap().contains("144p"));
+        assert!(cfg.saved_profile_summary().unwrap().contains("1 Ind"));
+
+        // Switch to another preset and wipe overrides
+        cfg.apply_profile(PerformanceProfile::Fluid);
+        acc2.custom_perf_enabled = false;
+        acc2.custom_fps = Some(60);
+        acc1.custom_perf_enabled = true;
+        let mut modified_accounts = vec![acc1, acc2];
+
+        // Serialize + deserialize round-trip, then restore saved profile
+        let json = serde_json::to_string(&cfg).unwrap();
+        let mut reloaded: AppConfig = serde_json::from_str(&json).unwrap();
+        assert!(reloaded.apply_saved_profile(&mut modified_accounts));
+        assert_eq!(reloaded.perf_profile, PerformanceProfile::Custom);
+        assert_eq!(reloaded.global_render_quality, RenderQuality::P144);
+        assert_eq!(reloaded.global_active_fps, 12);
+        assert_eq!(reloaded.global_zoom_pct, 80);
+        assert!(!modified_accounts[0].custom_perf_enabled);
+        assert!(modified_accounts[1].custom_perf_enabled);
+        assert_eq!(modified_accounts[1].custom_fps, Some(30));
+        assert_eq!(modified_accounts[1].custom_render_quality, Some(RenderQuality::P720));
+        assert_eq!(modified_accounts[1].custom_zoom_pct, Some(60));
     }
 
     #[test]

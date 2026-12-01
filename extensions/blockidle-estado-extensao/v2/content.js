@@ -440,7 +440,23 @@
     return true;
   }
 
-  hydrateFromStaticCatalog();
+  const isIdleNavHost = Boolean(
+    hasWindow
+    && window.chrome
+    && window.chrome.webview
+    && typeof window.chrome.webview.postMessage === 'function'
+  );
+
+  if (!isIdleNavHost) {
+    hydrateFromStaticCatalog();
+  } else if (hasWindow && window.__biExtStaticCatalog) {
+    // O painel dockado do IdleNav ja carrega catalog_fallback.js proprio; libera heap nas abas do jogo.
+    try {
+      delete window.__biExtStaticCatalog;
+    } catch (_) {
+      window.__biExtStaticCatalog = null;
+    }
+  }
 
   function itemName(id) {
     return catalogNames.get(id) || formatIdTitle(id);
@@ -1044,15 +1060,14 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 5. Fetch Passivo + Ponte IdleNav (sem overlay sobre o jogo) / Sob Demanda
+  // 5. Fetch Passivo + Ponte IdleNav (zero IPC com painel fechado) / Sob Demanda
   // ---------------------------------------------------------------------------
-  const isIdleNavHost = Boolean(
-    hasWindow
-    && window.chrome
-    && window.chrome.webview
-    && typeof window.chrome.webview.postMessage === 'function'
-  );
   let sentLiveCatalogToHost = false;
+  let lastSentRaw = null;
+
+  function isHostPanelOpen() {
+    return Boolean(hasWindow && window.__idlenavPanelOpen === true);
+  }
 
   function sendToIdleNavHost(msgObj) {
     if (!isIdleNavHost) return;
@@ -1062,9 +1077,9 @@
   }
 
   function pushLiveCatalogToHost() {
-    if (!isIdleNavHost || sentLiveCatalogToHost) return;
+    if (!isIdleNavHost || sentLiveCatalogToHost || !isHostPanelOpen()) return;
     ensureCatalogLoaded().then((ok) => {
-      if (ok && !sentLiveCatalogToHost) {
+      if (ok && !sentLiveCatalogToHost && isHostPanelOpen()) {
         sentLiveCatalogToHost = true;
         sendToIdleNavHost({
           type: 'bi_catalog',
@@ -1072,6 +1087,18 @@
           names: Object.fromEntries(catalogNames),
           recipes: Array.from(catalogRecipes.values()),
         });
+      }
+    });
+  }
+
+  if (isIdleNavHost && hasWindow) {
+    window.addEventListener('__idlenav_panel_open', (ev) => {
+      if (ev && ev.detail) {
+        if (ultimoEstadoRaw && ultimoEstadoRaw !== lastSentRaw) {
+          lastSentRaw = ultimoEstadoRaw;
+          sendToIdleNavHost({ type: 'bi_estado', raw: ultimoEstadoRaw });
+        }
+        pushLiveCatalogToHost();
       }
     });
   }
@@ -1108,8 +1135,11 @@
             if (txt && txt.includes('"estado"')) {
               ultimoEstadoRaw = txt;
               if (isIdleNavHost) {
-                sendToIdleNavHost({ type: 'bi_estado', raw: txt });
-                pushLiveCatalogToHost();
+                if (isHostPanelOpen() && txt !== lastSentRaw) {
+                  lastSentRaw = txt;
+                  sendToIdleNavHost({ type: 'bi_estado', raw: txt });
+                  pushLiveCatalogToHost();
+                }
               } else {
                 const isFirst = !ultimoEstado;
                 if (!uiPrefs.onDemand || isFirst) {
