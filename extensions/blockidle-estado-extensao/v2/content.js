@@ -42,6 +42,7 @@
     ench_rotten_flesh: 'Carne Podre Encantada',
     string: 'Linha',
     ench_string: 'Linha Encantada',
+    ouro: 'Ouro (Moedas)',
   };
 
   function createFallbackRecipes() {
@@ -197,24 +198,31 @@
       }
     }
 
-    // 4. Armaduras SkyBlock craftáveis (FONTES_ARMADURA + custoPeca)
+    // 4. Armaduras SkyBlock craftaveis ou forjaveis (FONTES_ARMADURA + custoPeca)
     if (cat && cat.FONTES_ARMADURA && arm && arm.ARMADURAS_SB && typeof cat.custoPeca === 'function') {
       for (const [itemId, piece] of Object.entries(arm.ARMADURAS_SB)) {
         if (!piece || !piece.c || !piece.p) continue;
         const src = cat.FONTES_ARMADURA[piece.c];
-        if (!src || src.fonte !== 'craft') continue;
+        if (!src || (src.fonte !== 'craft' && src.fonte !== 'forja')) continue;
         try {
           const rawCost = cat.custoPeca(piece.c, piece.p);
           const ing = cleanIngredients(rawCost);
           if (Object.keys(ing).length > 0) {
+            const isForge = src.fonte === 'forja';
+            const forgeTime = isForge && src.min
+              ? ` (${src.min >= 60 ? `${Math.round(src.min / 6) / 10}h` : `${src.min}m`})`
+              : '';
+            const meta = isForge
+              ? `Forja · ${prettifyCategory(src.categoria || 'Armadura')}${forgeTime}`
+              : prettifyCategory(src.categoria || 'Armadura');
             recipes.set(itemId, {
               id: itemId,
               nome: getName(itemId),
               categoria: 'Armaduras',
               outQty: 1,
               ingredients: ing,
-              fonte: 'ARMADURA',
-              meta: prettifyCategory(src.categoria || 'Armadura'),
+              fonte: isForge ? 'ARMADURA_FORJA' : 'ARMADURA',
+              meta,
             });
           }
         } catch (_) {}
@@ -322,13 +330,117 @@
       }
     }
 
+    // 10. MINIONS (Tiers I-XI)
+    if (cat && cat.MINIONS && typeof cat.custoMinion === 'function') {
+      const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI'];
+      for (const [tipo, mInfo] of Object.entries(cat.MINIONS)) {
+        if (!mInfo) continue;
+        const mLabel = mInfo.nome || formatIdTitle(tipo);
+        for (let tier = 1; tier <= 11; tier++) {
+          try {
+            const rawCost = cat.custoMinion(tipo, tier);
+            const ing = cleanIngredients(rawCost);
+            if (Object.keys(ing).length === 0) continue;
+            const id = `minion_${tipo}_t${tier}`;
+            const nome = `Minion de ${mLabel} ${ROMAN[tier] || tier}`;
+            names.set(id, nome);
+            recipes.set(id, {
+              id,
+              nome,
+              categoria: 'Minions',
+              outQty: 1,
+              ingredients: ing,
+              fonte: 'MINION',
+              meta: tier === 1 ? 'Criar Minion T1' : `Upgrade T${tier - 1} → T${tier}`,
+            });
+          } catch (_) {}
+        }
+      }
+    }
+
+    // 11. BOLSAS
+    if (cat && Array.isArray(cat.BOLSAS)) {
+      cat.BOLSAS.forEach((b, idx) => {
+        if (!b || !b.custo) return;
+        const ing = cleanIngredients(b.custo);
+        if (Object.keys(ing).length === 0) return;
+        const id = `bolsa_${idx + 1}`;
+        const nome = b.nome || `Bolsa ${idx + 1}`;
+        names.set(id, nome);
+        recipes.set(id, {
+          id,
+          nome,
+          categoria: 'Sacos/Bolsas',
+          outQty: 1,
+          ingredients: ing,
+          fonte: 'BOLSA',
+          meta: b.slots ? `${b.slots} slots` : 'Bolsa',
+        });
+      });
+    }
+
+    // 12. SACOS (temas x tamanhos)
+    if (cat && cat.SACOS && Array.isArray(cat.TAMANHOS_SACO)) {
+      for (const [tema, sInfo] of Object.entries(cat.SACOS)) {
+        if (!sInfo) continue;
+        const sLabel = sInfo.nome || formatIdTitle(tema);
+        for (let k = 0; k < cat.TAMANHOS_SACO.length; k++) {
+          const tam = cat.TAMANHOS_SACO[k];
+          if (!tam || typeof tam.custo !== 'function') continue;
+          try {
+            const rawCost = tam.custo(tema);
+            const ing = cleanIngredients(rawCost);
+            if (Object.keys(ing).length === 0) continue;
+            const id = `saco_${tema}_t${k + 1}`;
+            const nome = `${sLabel} (${tam.nome || `T${k + 1}`})`;
+            names.set(id, nome);
+            recipes.set(id, {
+              id,
+              nome,
+              categoria: 'Sacos/Bolsas',
+              outQty: 1,
+              ingredients: ing,
+              fonte: 'SACO',
+              meta: tam.cap ? `Cap. ${Number(tam.cap).toLocaleString('pt-BR')}` : 'Saco',
+            });
+          } catch (_) {}
+        }
+      }
+    }
+
     return { names, recipes };
   }
 
   let catalogNames = new Map(Object.entries(FALLBACK_NAMES));
   let catalogRecipes = createFallbackRecipes();
   let catalogLoadedFull = false;
+  let catalogSource = 'minimal'; // 'minimal' | 'embedded' | 'live'
   let catalogLoadingPromise = null;
+
+  function hydrateFromStaticCatalog() {
+    const stat = (hasWindow && window.__biExtStaticCatalog)
+      || (typeof globalThis !== 'undefined' && globalThis.__biExtStaticCatalog);
+    if (!stat || !Array.isArray(stat.recipes) || stat.recipes.length === 0) return false;
+    const names = new Map(Object.entries(FALLBACK_NAMES));
+    if (stat.names && typeof stat.names === 'object') {
+      for (const [k, v] of Object.entries(stat.names)) {
+        if (k && v) names.set(k, v);
+      }
+    }
+    const recipes = new Map();
+    for (const r of stat.recipes) {
+      if (r && r.id && r.ingredients) {
+        recipes.set(r.id, r);
+      }
+    }
+    if (recipes.size === 0) return false;
+    catalogNames = names;
+    catalogRecipes = recipes;
+    catalogSource = 'embedded';
+    return true;
+  }
+
+  hydrateFromStaticCatalog();
 
   function itemName(id) {
     return catalogNames.get(id) || formatIdTitle(id);
@@ -336,24 +448,28 @@
 
   async function ensureCatalogLoaded() {
     if (catalogLoadedFull) return true;
-    if (!hasWindow) return false;
+    if (!hasWindow || !window.location || !/^https?:/i.test(window.location.origin)) return false;
     if (catalogLoadingPromise) return catalogLoadingPromise;
 
     catalogLoadingPromise = (async () => {
       try {
+        const origin = window.location.origin;
         const [cat, sb, arm] = await Promise.all([
-          import('/js/catalogo.js'),
-          import('/js/sistemas_sb.js').catch(() => null),
-          import('/js/armaduras_sb.js').catch(() => null),
+          import(new URL('/js/catalogo.js', origin).href),
+          import(new URL('/js/sistemas_sb.js', origin).href).catch(() => null),
+          import(new URL('/js/armaduras_sb.js', origin).href).catch(() => null),
         ]);
         if (cat && (cat.ITENS || cat.RECEITAS || cat.CRAFTS_SB || cat.ENCANTADOS)) {
           const built = buildCatalogFromModules(cat, sb, arm);
           catalogNames = built.names;
           catalogRecipes = built.recipes;
           catalogLoadedFull = true;
+          catalogSource = 'live';
           return true;
         }
-      } catch (_) {}
+      } catch (err) {
+        console.warn('[BlockIdle Ext] Catálogo ao vivo indisponível, mantendo catálogo embutido:', err);
+      }
       catalogLoadingPromise = null;
       return false;
     })();
@@ -436,6 +552,13 @@
           }
         }
       });
+    }
+
+    if (Number(estado.ouro) > 0) {
+      addStockEntry(totals, locations, 'ouro', estado.ouro, 'Carteira');
+    }
+    if (estado.banco && Number(estado.banco.saldo) > 0) {
+      addStockEntry(totals, locations, 'ouro', estado.banco.saldo, 'Banco');
     }
 
     // Ordena localizacoes por maior quantidade
@@ -632,6 +755,7 @@
     // Complementa com itens fora de colecoes (ex: summoning_eye, foul_flesh) usando estoque total
     const st = collectStock(estado, defaultSources()).totals;
     for (const [k, n] of st.entries()) {
+      if (k === 'ouro') continue;
       if (counts[k] === undefined && n > 0) {
         counts[k] = n;
       }
@@ -1411,26 +1535,47 @@
     });
   }
 
+  function normText(s) {
+    return String(s || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+  }
+
   function getFilteredCatalogRecipes() {
-    const q = String(uiPrefs.searchQuery || '').trim().toLowerCase();
+    const q = normText(uiPrefs.searchQuery).trim();
     const catF = uiPrefs.categoryFilter || 'Todos';
     const favSet = new Set(uiPrefs.favorites || []);
     const all = Array.from(catalogRecipes.values());
+    const nonSkyblockCats = new Set([
+      'encantados',
+      'mesa',
+      'forja',
+      'armaduras',
+      'gemas',
+      'fornalha',
+      'minions',
+      'sacos/bolsas',
+    ]);
 
     const filtered = all.filter((r) => {
       if (catF === 'Favoritos' && !favSet.has(r.id)) return false;
       if (catF !== 'Todos' && catF !== 'Favoritos') {
         const rc = String(r.categoria || '').toLowerCase();
         if (catF === 'SkyBlock') {
-          if (rc === 'encantados' || rc === 'mesa' || rc === 'forja' || rc === 'armaduras' || rc === 'gemas' || rc === 'fornalha') {
-            return false;
-          }
+          if (nonSkyblockCats.has(rc)) return false;
+        } else if (catF === 'Forja') {
+          if (rc !== 'forja' && r.fonte !== 'ARMADURA_FORJA') return false;
         } else if (rc !== catF.toLowerCase()) {
           return false;
         }
       }
       if (q) {
-        return r.nome.toLowerCase().includes(q) || r.id.toLowerCase().includes(q);
+        return (
+          normText(r.nome).includes(q)
+          || normText(r.id).includes(q)
+          || normText(r.categoria).includes(q)
+        );
       }
       return true;
     });
@@ -1476,6 +1621,16 @@
   function populateCraftSelect() {
     if (!craftListEl) return;
     const filtered = getFilteredCatalogRecipes();
+    const cntEl = rootEl?.querySelector('#bi-cat-count');
+    if (cntEl) {
+      const srcTag = catalogSource === 'live'
+        ? 'ao vivo'
+        : (catalogSource === 'embedded' ? 'completo' : 'base');
+      const countTxt = filtered.length === catalogRecipes.size
+        ? `${catalogRecipes.size}`
+        : `${filtered.length}/${catalogRecipes.size}`;
+      cntEl.textContent = `${countTxt} crafts · ${srcTag}`;
+    }
     if (filtered.length === 0) {
       craftListEl.innerHTML = '<option value="">Nenhum item encontrado</option>';
       return;
@@ -1536,6 +1691,9 @@
     }
 
     const maxBadgeClass = maxNow >= qty ? 'bi-ok' : (maxNow > 0 ? 'bi-warn' : 'bi-miss');
+    const catalogTag = catalogSource === 'live'
+      ? '(ao vivo do jogo)'
+      : (catalogSource === 'embedded' ? '(catálogo completo)' : '(base)');
 
     craftResultEl.innerHTML = `
       <div class="bi-banner">
@@ -1544,7 +1702,7 @@
           <span style="color:#94A3B8;">Progresso: <b>${solve.readyPct.toFixed(1).replace('.', ',')}%</b> · ETA: <b>${overallEta}</b></span>
         </div>
         <div style="font-size:10px; color:#64748B; margin-top:2px;">
-          Catálogo: ${catalogRecipes.size} receitas ${catalogLoadedFull ? '(completo do jogo)' : '(base)'} ${recipe.meta ? `· ${escapeHtml(recipe.meta)}` : ''}
+          Catálogo: ${catalogRecipes.size} receitas ${catalogTag} ${recipe.meta ? `· ${escapeHtml(recipe.meta)}` : ''}
         </div>
         <div class="bi-progress-bg"><div class="bi-progress-fill" style="width:${solve.readyPct.toFixed(1)}%;"></div></div>
       </div>
@@ -1605,7 +1763,7 @@
     rootEl = document.createElement('div');
     rootEl.id = 'bi-hud-root';
 
-    const cats = ['Todos', 'Favoritos', 'SkyBlock', 'Encantados', 'Forja', 'Armaduras', 'Mesa', 'Gemas'];
+    const cats = ['Todos', 'Favoritos', 'SkyBlock', 'Encantados', 'Forja', 'Armaduras', 'Minions', 'Sacos/Bolsas', 'Mesa', 'Fornalha', 'Gemas'];
     const catPillsHtml = cats.map((c) =>
       `<button type="button" class="bi-cat-pill ${uiPrefs.categoryFilter === c ? 'active' : ''}" data-cat="${c}">${c}</button>`
     ).join('');
@@ -1865,13 +2023,9 @@
       savePrefs(uiPrefs);
     });
 
-    // Carrega o catalogo completo quando a pagina ja tiver resolvido modulos
+    // Carrega o catalogo ao vivo da pagina (atualiza o catalogo embutido se houver novidade)
     ensureCatalogLoaded().then((ok) => {
-      if (ok) {
-        const cntEl = rootEl?.querySelector('#bi-cat-count');
-        if (cntEl) cntEl.textContent = `${catalogRecipes.size} crafts`;
-        renderVisibleUi();
-      }
+      if (ok) renderVisibleUi();
     });
     renderVisibleUi();
   }
@@ -1887,6 +2041,7 @@
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       buildCatalogFromModules,
+      hydrateFromStaticCatalog,
       collectStock,
       solveCraftTree,
       computeMaxCraftable,

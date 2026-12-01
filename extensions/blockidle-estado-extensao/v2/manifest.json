@@ -1,12 +1,12 @@
 {
   "manifest_version": 3,
   "name": "BlockIdle - Métricas & Craft",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Painel lateral retrátil para BlockIdle com métricas de sessão em tempo real, árvore recursiva de craft com todos os itens do jogo, mini-HUD e cópia do estado (100% leitura).",
   "content_scripts": [
     {
       "matches": ["https://blockidle.io/*"],
-      "js": ["content.js"],
+      "js": ["catalog_fallback.js", "content.js"],
       "run_at": "document_start",
       "world": "MAIN"
     }
