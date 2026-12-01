@@ -9,7 +9,7 @@
 O repositório contém dois componentes integrados voltados para rodar múltiplas contas de jogos browser idle/3D WebGL (especialmente `https://blockidle.io`) no Windows com consumo mínimo de RAM, CPU e GPU:
 
 1. **IdleNav (`src/`, `Cargo.toml`)** — Navegador multi-conta nativo para Windows escrito em **Rust** (`Win32` + `Direct2D` + `DirectWrite` + **Microsoft Edge WebView2**), sem Electron/Tauri. Mantém múltiplas contas isoladas em um único `ICoreWebView2Environment` rodando 100% ativas em segundo plano com controle granular de FPS, escala 3D (`144p`..`1080p`/Nativo), congelamento de frame WebGL (*Static Frame*), mudo e telemetria real por processo.
-2. **Extensão Companion BlockIdle (`extensions/blockidle-estado-extensao/`)** — Extensão MV3 carregada dentro do WebView2 do IdleNav (com cópia implantada em `D:\Programas\blockidle-estado-extensao\`). Versão atual **`v2.1.0`** (`v2/`), 100% passiva/somente leitura (`/api/estado`). Quando executada dentro do IdleNav (`window.chrome.webview.postMessage`), atua exclusivamente como **ponte sem overlay sobre o jogo**, alimentando o **painel nativo acoplado à coluna lateral direita do IdleNav** (`src/blockidle_panel.html`) com **Métricas em tempo real**, **Calculadora Recursiva de Craft (971 receitas)** e **cópia de JSON**. A versão original (`v1`) está preservada em `old/v1/`.
+2. **Extensão Companion BlockIdle (`extensions/blockidle-estado-extensao/`)** — Extensão MV3 empacotada junto ao IdleNav e autodetectada na pasta `extensions/blockidle-estado-extensao/` ao lado de `idlenav.exe` (ou diretamente em `v2/` no ambiente de desenvolvimento). Versão atual **`v2.1.3`** (`v2/`), 100% passiva/somente leitura (`/api/estado` e `EventSource('/api/eventos')`). Quando executada dentro do IdleNav (`window.chrome.webview.postMessage`), atua exclusivamente como **ponte sem overlay sobre o jogo**, alimentando o **painel nativo acoplado à coluna lateral direita do IdleNav** (`src/blockidle_panel.html`) com **Métricas em tempo real + Barra de DPS (1s/5s/15s/30s/60s)**, **Calculadora Recursiva de Craft (971 receitas)** e **cópia de JSON**. A versão original (`v1`) está preservada em `old/v1/`.
 
 ---
 
@@ -160,18 +160,19 @@ cargo test
 # Build release otimizado
 cargo build --release
 ```
-- **Binário gerado:** `D:\DEV\Pessoais\IdleNav\target\x86_64-pc-windows-gnullvm\release\idlenav.exe` (+ `WebView2Loader.dll` na mesma pasta).
+- **Binário gerado:** `target\x86_64-pc-windows-gnullvm\release\idlenav.exe` (+ `WebView2Loader.dll` na mesma pasta).
+- **Empacotamento unificado (Setup EXE + ZIP portátil):** `powershell -ExecutionPolicy Bypass -File scripts/package_release.ps1`
 - **Dados do usuário em runtime:** `%LOCALAPPDATA%\IdleNav\` (`config.json`, `webview_data\`, `idlenav.log`).
 
-### Validação e Deploy da Extensão BlockIdle (`v2.0.1`)
-- Pasta versionada no repo: `D:\DEV\Pessoais\IdleNav\extensions\blockidle-estado-extensao\v2\`
-- Pasta efetivamente carregada no IdleNav do usuário: `D:\Programas\blockidle-estado-extensao\` (**sempre copiar** `manifest.json`, `catalog_fallback.js` e `content.js` para cá ao alterar a extensão, mantendo `D:\Programas\blockidle-estado-extensao\old\v1\` intacta).
-- Verificação de sintaxe com Node (`C:\Program Files\Volta\node.exe`):
+### Validação e Empacotamento Unificado da Extensão BlockIdle (`v2.1.3`)
+- Pasta versionada no repo: `extensions\blockidle-estado-extensao\v2\`
+- Em builds distribuídos (`dist\stage\` / Instalador / ZIP), o script `scripts/package_release.ps1` copia automaticamente `manifest.json`, `catalog_fallback.js`, `content.js` e `README.md` de `v2\` para `extensions\blockidle-estado-extensao\` ao lado de `idlenav.exe`, onde `AppConfig::discover_bundled_extensions()` detecta e registra a extensão automaticamente sem precisar configurar caminhos manuais (preservando `old\v1\` no repositório).
+- Verificação de sintaxe com Node:
   ```powershell
-  node --check D:\DEV\Pessoais\IdleNav\extensions\blockidle-estado-extensao\v2\catalog_fallback.js
-  node --check D:\DEV\Pessoais\IdleNav\extensions\blockidle-estado-extensao\v2\content.js
+  node --check extensions\blockidle-estado-extensao\v2\catalog_fallback.js
+  node --check extensions\blockidle-estado-extensao\v2\content.js
   ```
-- Script de verificação completo (não versionado, salvo no diretório de scratch da sessão ou facilmente recriável com `require('./content.js')`): testou todas as **971 receitas** contra snapshot real `/api/estado` com 0 falhas.
+- Script de verificação completo: validou todas as **971 receitas** contra snapshot real `/api/estado` com 0 falhas.
 
 ---
 
@@ -185,4 +186,4 @@ cargo build --release
    - Alterar `EngineConfig` (flags Chromium) ou `manifest.json` da extensão (ex.: adicionar/remover arquivos em `js`) exige **fechar e reabrir o IdleNav** (WebView2 não recarrega `manifest.json` nem argumentos de linha de comando só com F5).
    - Alterar apenas `content.js` / `catalog_fallback.js` pode exigir reload da aba ou reinício do IdleNav conforme cache do WebView2.
 6. **Extensão estritamente passiva:** nunca automatizar cliques, crafts ou envio de requisições de gameplay no BlockIdle.
-7. **Sincronia entre repo e deploy da extensão:** após editar `extensions\blockidle-estado-extensao\v2\`, lembrar sempre de atualizar `D:\Programas\blockidle-estado-extensao\` e conferir se `old\v1\` segue preservada.
+7. **Sincronia da extensão empacotada:** após editar `extensions\blockidle-estado-extensao\v2\`, rodar `scripts/package_release.ps1` para regenerar o pacote unificado (`extensions\blockidle-estado-extensao\`) no Instalador/ZIP mantendo `old\v1\` intacta no repositório.

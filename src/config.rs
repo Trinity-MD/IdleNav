@@ -722,7 +722,7 @@ impl AppConfig {
     pub fn load() -> Self {
         let _ = ensure_app_dirs();
         let path = config_file_path();
-        match fs::read_to_string(&path) {
+        let mut cfg = match fs::read_to_string(&path) {
             Ok(content) => match serde_json::from_str::<AppConfig>(&content) {
                 Ok(mut cfg) => {
                     for acc in &mut cfg.accounts {
@@ -754,7 +754,62 @@ impl AppConfig {
                 Err(_) => Self::default(),
             },
             Err(_) => Self::default(),
+        };
+        cfg.ensure_bundled_extensions();
+        cfg
+    }
+
+    pub fn ensure_bundled_extensions(&mut self) -> bool {
+        let candidates = discover_bundled_extensions();
+        self.register_bundled_extensions_from(&candidates)
+    }
+
+    pub fn register_bundled_extensions_from(&mut self, candidates: &[PathBuf]) -> bool {
+        let mut added = false;
+        for cand in candidates {
+            let Ok(parsed) = parse_extension_manifest(cand) else {
+                continue;
+            };
+            let cand_norm = normalize_ext_path(cand);
+            let parsed_name_lower = parsed.name.trim().to_ascii_lowercase();
+            let is_blockidle_cand = parsed_name_lower.contains("blockidle");
+
+            let already_present = self.extensions.iter().any(|existing| {
+                if normalize_ext_path(Path::new(&existing.path)) == cand_norm {
+                    return true;
+                }
+                let existing_name = existing
+                    .cached_name
+                    .as_deref()
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .or_else(|| {
+                        parse_extension_manifest(Path::new(&existing.path))
+                            .ok()
+                            .map(|m| m.name.trim().to_ascii_lowercase())
+                    });
+                match existing_name {
+                    Some(name) => {
+                        name == parsed_name_lower
+                            || (is_blockidle_cand && name.contains("blockidle"))
+                    }
+                    None => false,
+                }
+            });
+
+            if already_present {
+                continue;
+            }
+
+            self.extensions.push(ExtensionConfig {
+                path: cand.to_string_lossy().into_owned(),
+                enabled: true,
+                cached_name: Some(parsed.name),
+                cached_popup: parsed.popup_page,
+                cached_options: parsed.options_page,
+            });
+            added = true;
         }
+        added
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -798,6 +853,51 @@ pub fn normalize_url(raw: &str) -> String {
     } else {
         format!("https://{trimmed}")
     }
+}
+
+fn normalize_ext_path(path: &Path) -> String {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    resolved
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+/// Discovers bundled extensions packaged alongside `idlenav.exe` (or in the repo during `cargo run`).
+pub fn discover_bundled_extensions() -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+    else {
+        return found;
+    };
+
+    let mut search_candidates = vec![
+        exe_dir.join("extensions").join("blockidle-estado-extensao"),
+        exe_dir
+            .join("extensions")
+            .join("blockidle-estado-extensao")
+            .join("v2"),
+    ];
+
+    for ancestor in exe_dir.ancestors().skip(1).take(3) {
+        search_candidates.push(
+            ancestor
+                .join("extensions")
+                .join("blockidle-estado-extensao")
+                .join("v2"),
+        );
+    }
+
+    for cand in search_candidates {
+        if cand.join("manifest.json").is_file() {
+            found.push(cand);
+            break;
+        }
+    }
+    found
 }
 
 pub fn parse_extension_manifest(folder: &Path) -> Result<ParsedManifest, String> {
@@ -868,7 +968,7 @@ mod tests {
 
     #[test]
     fn account_defaults_disable_auto_optimize() {
-        let acc = AccountConfig::new("Dwinked", "blockidle.io", "Principal");
+        let acc = AccountConfig::new("Account1", "blockidle.io", "Principal");
         assert!(!acc.auto_optimize_enabled);
         assert!(acc.auto_start);
         assert_eq!(acc.url, "https://blockidle.io");
@@ -881,7 +981,7 @@ mod tests {
         let mut cfg = AppConfig::default();
         assert!(cfg.eco_mode);
         cfg.accounts
-            .push(AccountConfig::new("Jack", "https://blockidle.io", "Principal"));
+            .push(AccountConfig::new("Account2", "https://blockidle.io", "Principal"));
         cfg.extensions.push(ExtensionConfig {
             path: "C:\\ext\\myext".to_string(),
             enabled: true,
@@ -930,8 +1030,8 @@ mod tests {
     #[test]
     fn saved_profile_captures_and_restores_global_and_individual_settings() {
         let mut cfg = AppConfig::default();
-        let mut acc1 = AccountConfig::new("Dwinked", "https://blockidle.io/play", "G1");
-        let mut acc2 = AccountConfig::new("Pandora", "https://blockidle.io/play", "G1");
+        let mut acc1 = AccountConfig::new("Account1", "https://blockidle.io/play", "G1");
+        let mut acc2 = AccountConfig::new("Account3", "https://blockidle.io/play", "G1");
 
         cfg.global_render_quality = RenderQuality::P144;
         cfg.global_active_fps = 12;
@@ -1037,6 +1137,45 @@ mod tests {
         assert_eq!(parsed.version.as_deref(), Some("1.2.0"));
         assert_eq!(parsed.popup_page.as_deref(), Some("popup/index.html"));
         assert_eq!(parsed.options_page.as_deref(), Some("options.html"));
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn register_bundled_extensions_avoids_duplicates_and_respects_existing() {
+        let temp_dir = std::env::temp_dir().join(format!("idlenav_bundled_{}", Uuid::new_v4()));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let manifest_path = temp_dir.join("manifest.json");
+        fs::write(
+            &manifest_path,
+            r#"{
+                "manifest_version": 3,
+                "name": "BlockIdle - Métricas & Craft",
+                "version": "2.1.3"
+            }"#,
+        )
+        .unwrap();
+
+        let mut cfg = AppConfig::default();
+        assert!(cfg.register_bundled_extensions_from(&[temp_dir.clone()]));
+        assert_eq!(cfg.extensions.len(), 1);
+        assert!(cfg.extensions[0].enabled);
+
+        // Calling again with the same candidate must not add a duplicate.
+        assert!(!cfg.register_bundled_extensions_from(&[temp_dir.clone()]));
+        assert_eq!(cfg.extensions.len(), 1);
+
+        // If another BlockIdle extension path is already configured manually, skip bundled one.
+        let mut manual_cfg = AppConfig::default();
+        manual_cfg.extensions.push(ExtensionConfig {
+            path: "C:\\Custom\\blockidle-ext".to_string(),
+            enabled: false,
+            cached_name: Some("BlockIdle - Copiar Estado".to_string()),
+            cached_popup: None,
+            cached_options: None,
+        });
+        assert!(!manual_cfg.register_bundled_extensions_from(&[temp_dir.clone()]));
+        assert_eq!(manual_cfg.extensions.len(), 1);
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

@@ -661,7 +661,7 @@ mod tests {
         let test_pid = find_test_non_self_pid();
 
         let mut acc1 = AccountRuntime::from_config(AccountConfig::new(
-            "Dwinked",
+            "Account1",
             "https://blockidle.io",
             "Principal",
         ));
@@ -670,7 +670,7 @@ mod tests {
         acc1.frame_id = Some(1);
 
         let mut acc2 = AccountRuntime::from_config(AccountConfig::new(
-            "Pandora",
+            "Account3",
             "https://blockidle.io",
             "Principal",
         ));
@@ -700,7 +700,7 @@ mod tests {
 
         // Now verify Tier 2/3 fallback when frame_pid_map is empty.
         let mut acc_fallback = AccountRuntime::from_config(AccountConfig::new(
-            "Jack",
+            "Account2",
             "https://blockidle.io",
             "Principal",
         ));
