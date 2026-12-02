@@ -10,23 +10,65 @@
   const audioContexts = new Set();
   const nativeDpr = Math.max(window.devicePixelRatio || 1, 1);
 
-  // 1b. Configurable page UI zoom (50% - 150%) using CSS zoom + resize event
+  // 1b. True viewport scaling (50% - 150%) so HUD shrinks while WebGL canvas fills 100% of screen
+  function getBaseCssWidth() {
+    try {
+      const sw = Math.max(window.screen.width || 0, 240);
+      const sh = Math.max(window.screen.height || 0, 240);
+      const isLandscape = window.matchMedia && window.matchMedia("(orientation: landscape)").matches;
+      return isLandscape ? Math.max(sw, sh) : Math.min(sw, sh);
+    } catch (_) {
+      return 360;
+    }
+  }
+
   function applyPageZoom(pct) {
     const num = Math.max(50, Math.min(150, Math.round(Number(pct) || 100)));
     window.__idlenavZoomPct = num;
-    const applyToRoot = () => {
+    const applyMeta = () => {
       try {
-        if (!document.documentElement) return;
-        document.documentElement.style.zoom = num === 100 ? "" : (num / 100).toFixed(2);
+        if (document.documentElement) {
+          document.documentElement.style.zoom = "";
+        }
+        const head = document.head || document.documentElement;
+        if (!head) return;
+        let meta = document.querySelector('meta[name="viewport"]');
+        if (!meta) {
+          meta = document.createElement("meta");
+          meta.setAttribute("name", "viewport");
+          head.appendChild(meta);
+        }
+        if (num === 100) {
+          meta.setAttribute(
+            "content",
+            "width=device-width, initial-scale=1.0, minimum-scale=0.5, maximum-scale=3.0, user-scalable=yes"
+          );
+        } else {
+          const scale = num / 100;
+          const baseWidth = getBaseCssWidth();
+          const targetWidth = Math.max(240, Math.round(baseWidth / scale));
+          meta.setAttribute(
+            "content",
+            `width=${targetWidth}, initial-scale=${scale.toFixed(3)}, minimum-scale=${Math.min(scale, 0.5).toFixed(3)}, maximum-scale=3.0, user-scalable=yes`
+          );
+        }
         window.dispatchEvent(new Event("resize"));
+        window.setTimeout(() => {
+          try { window.dispatchEvent(new Event("resize")); } catch (_) {}
+        }, 120);
       } catch (_) {}
     };
-    if (document.documentElement) {
-      applyToRoot();
+
+    if (document.head || document.documentElement) {
+      applyMeta();
     } else {
-      window.addEventListener("DOMContentLoaded", applyToRoot, { once: true });
+      window.addEventListener("DOMContentLoaded", applyMeta, { once: true });
     }
   }
+
+  window.addEventListener("orientationchange", () => {
+    window.setTimeout(() => applyPageZoom(window.__idlenavZoomPct), 150);
+  });
 
   // 1. Visibility spoof (safe MAIN world getters, no global addEventListener override)
   try {
