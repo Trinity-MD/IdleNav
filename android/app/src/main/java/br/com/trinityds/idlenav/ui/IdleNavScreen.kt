@@ -905,8 +905,8 @@ private fun HomePane(
             modifier = Modifier.fillMaxWidth()
         ) {
             QuickSiteCard("Google", "https://www.google.com", onNavigate)
-            QuickSiteCard("YouTube", "https://m.youtube.com", onNavigate)
-            QuickSiteCard("Twitch", "https://m.twitch.tv", onNavigate)
+            QuickSiteCard("DuckDuckGo", "https://duckduckgo.com", onNavigate)
+            QuickSiteCard("Wikipedia", "https://pt.wikipedia.org", onNavigate)
             QuickSiteCard("BlockIdle (Rec.)", "https://blockidle.io", onNavigate, highlight = true)
         }
 
