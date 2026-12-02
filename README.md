@@ -1,12 +1,17 @@
+<p align="center">
+  <img src="./assets/idlenav_logo.png" alt="IdleNav Logo" width="128" height="128" />
+</p>
+
 # IdleNav
 
 [![Release](https://img.shields.io/github/v/release/Trinity-MD/IdleNav?color=6d5efc&label=Release)](https://github.com/Trinity-MD/IdleNav/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
-[![Platform: Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6)](#download)
+[![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6)](#download)
+[![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B%20(Kotlin%20%2B%20GeckoView)-3DDC84)](#idlenav-android-mobile)
 [![Built with Rust + WebView2](https://img.shields.io/badge/Rust-Win32%20%2B%20Direct2D%20%2B%20WebView2-orange)](#arquitetura)
 [![Portfólio](https://img.shields.io/badge/Portf%C3%B3lio-Trinity%20M%C3%ADdias%20e%20Tecnologia-1f6feb)](https://www.trinityds.com.br/projetos)
 
-Navegador multi-conta **nativo e ultraleve para Windows**, escrito em **Rust** (`Win32` + `Direct2D` + `DirectWrite`) com motor **Microsoft Edge WebView2**. Projetado para rodar múltiplas contas de jogos browser idle e 3D WebGL (como `blockidle.io`) em paralelo com sessões isoladas, execução contínua 100% ativa em segundo plano, controle fino de FPS/GPU/RAM e **extensão companion BlockIdle unificada** com painel lateral nativo.
+Navegador multi-conta **nativo e ultraleve para Windows (Rust) e Android (Kotlin)**, projetado para rodar múltiplas contas e jogos browser/WebGL em paralelo com sessões isoladas, execução contínua em segundo plano, controle fino de FPS/GPU/RAM e **extensão companion BlockIdle (`v2.1.3`) unificada**.
 
 ---
 
@@ -78,6 +83,18 @@ O IdleNav já detecta e carrega automaticamente a pasta `extensions/blockidle-es
 
 ---
 
+## IdleNav Android (Mobile)
+
+Versão mobile nativa em **Kotlin + Jetpack Compose + Mozilla GeckoView** (`android/`), preparada para Google Play Store (`br.com.trinityds.idlenav`):
+
+- **Perfis Ilimitados & 100% Isolados:** cada perfil utiliza seu próprio `contextId` persistente.
+- **Renderização Inteligente (máximo 1 ou 2 telas):** alterna entre **1T (Foco)** e **2T (Split)** enquanto contas ocultas em 2º plano têm a renderização WebGL pausada automaticamente.
+- **Modo Idle Total (`0 FPS` vídeo):** corte completo de draw calls WebGL e cortina preta AMOLED com 1 toque (ou ao minimizar), mantendo JS/sessões ativas em segundo plano via *Foreground Service* com notificação persistente.
+- **Proteção de Toque (estilo Gaming Hub):** botão flutuante arrastável que trava toques acidentais, evita bloqueio automático da tela e oferece controle de esmaecimento de **`1%` a `100%`**, com desbloqueio por barra deslizante.
+- **Configurações, Qualidade 3D & Extensões:** escala WebGL (`Nativo` até `240p`), mudo global, tela Home com acessos rápidos e Gerenciador de Extensões integrado (com BlockIdle v2 opcional + importação de `.xpi` / `.zip`).
+
+---
+
 ## Compilando do Código-Fonte
 
 Pré-requisitos no Windows:
@@ -117,12 +134,19 @@ IdleNav/
 │   └── ui/                    # Renderização Direct2D + DirectWrite e diálogos Win32
 ├── extensions/
 │   └── blockidle-estado-extensao/
-│       ├── v2/                # Extensão BlockIdle v2.1.3 (empacotada automaticamente)
+│       ├── v2/                # Extensão BlockIdle v2.1.3 (empacotada PC + Android)
 │       └── old/v1/            # Versão histórica v1 preservada
+├── android/                   # Cliente Mobile (Kotlin + Jetpack Compose + GeckoView)
+│   ├── app/src/main/
+│   └── PLAYSTORE_RELEASE.md   # Guia de publicação e textos prontos da Play Console
+├── assets/
+│   ├── idlenav_logo.png       # Logo oficial (1024x1024)
+│   └── playstore/             # Ícone 512x512 e Feature Graphic 1024x500
 ├── installer/
 │   └── idlenav.iss            # Script do instalador Windows (Inno Setup 6)
 ├── scripts/
 │   └── package_release.ps1    # Build + staging unificado + ZIP + Setup EXE + SHA-256
+├── PRIVACY_POLICY.md          # Política de Privacidade oficial (PT-BR + EN)
 ├── PROJECT_CONTEXT.md         # Documentação técnica detalhada de arquitetura
 ├── Cargo.toml
 └── LICENSE
@@ -138,6 +162,7 @@ Projeto open source desenvolvido e mantido por:
 - **CNPJ:** `62.720.421/0001-44`
 - **Sede:** São Paulo — SP, Brasil *(ativa desde 15/09/2025)*
 - **Portfólio & Projetos:** https://www.trinityds.com.br/projetos
+- **Política de Privacidade:** [PRIVACY_POLICY.md](./PRIVACY_POLICY.md)
 - **Contato:** `dev@trinityds.com.br` (técnico) · `contato@trinityds.com.br` (comercial)
 
 ---
