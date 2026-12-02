@@ -30,6 +30,7 @@ class GeckoEngineManager(private val appContext: Context) {
         val settings = GeckoRuntimeSettings.Builder()
             .javaScriptEnabled(true)
             .consoleOutput(true)
+            .forceUserScalableEnabled(true)
             .build()
         GeckoRuntime.create(appContext, settings)
     }
@@ -54,13 +55,23 @@ class GeckoEngineManager(private val appContext: Context) {
     val extensionMessage: StateFlow<String?> = _extensionMessage.asStateFlow()
 
     private var currentRenderQuality: RenderQuality = RenderQuality.NATIVE
+    private var currentZoomPct: Int = 100
+    private var currentDesktopMode: Boolean = false
     private var currentMuted: Boolean = false
     private var initialized = false
 
-    fun initialize(blockIdleEnabled: Boolean, quality: RenderQuality, muted: Boolean) {
+    fun initialize(
+        blockIdleEnabled: Boolean,
+        quality: RenderQuality,
+        zoomPct: Int,
+        desktopMode: Boolean,
+        muted: Boolean
+    ) {
         if (initialized) return
         initialized = true
         currentRenderQuality = quality
+        currentZoomPct = zoomPct.coerceIn(50, 150)
+        currentDesktopMode = desktopMode
         currentMuted = muted
         runtime
         installBuiltInCoreExtension()
@@ -162,10 +173,33 @@ class GeckoEngineManager(private val appContext: Context) {
         autoIdleOnMinimize: Boolean,
         autoIdleOnTouchLock: Boolean,
         renderQuality: RenderQuality,
+        pageZoomPct: Int,
+        desktopMode: Boolean,
         globalMuted: Boolean
     ) {
+        val desktopModeChanged = currentDesktopMode != desktopMode
         currentRenderQuality = renderQuality
+        currentZoomPct = pageZoomPct.coerceIn(50, 150)
+        currentDesktopMode = desktopMode
         currentMuted = globalMuted
+
+        if (desktopModeChanged) {
+            val targetUa = if (desktopMode) {
+                GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+            } else {
+                GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+            }
+            val targetVp = if (desktopMode) {
+                GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+            } else {
+                GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+            }
+            for (s in sessions.values) {
+                s.settings.userAgentMode = targetUa
+                s.settings.viewportMode = targetVp
+                s.reload()
+            }
+        }
 
         val validIds = accounts.map { it.id }.toSet()
         val staleIds = sessions.keys.filter { it !in validIds }
@@ -234,6 +268,7 @@ class GeckoEngineManager(private val appContext: Context) {
             try {
                 port.postMessage(JSONObject().put("cmd", "set_idle_total").put("enabled", allKilled))
                 port.postMessage(JSONObject().put("cmd", "set_render_quality").put("quality", currentRenderQuality.key))
+                port.postMessage(JSONObject().put("cmd", "set_zoom").put("zoomPct", currentZoomPct))
                 port.postMessage(JSONObject().put("cmd", "set_muted").put("muted", currentMuted))
             } catch (_: Exception) {
             }
@@ -271,7 +306,20 @@ class GeckoEngineManager(private val appContext: Context) {
         val sessionSettings = GeckoSessionSettings.Builder()
             .usePrivateMode(false)
             .contextId(account.profileContextId)
-            .userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
+            .userAgentMode(
+                if (currentDesktopMode) {
+                    GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                } else {
+                    GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+                }
+            )
+            .viewportMode(
+                if (currentDesktopMode) {
+                    GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+                } else {
+                    GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+                }
+            )
             .build()
 
         val session = GeckoSession(sessionSettings)

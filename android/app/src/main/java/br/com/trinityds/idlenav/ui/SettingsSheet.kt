@@ -49,6 +49,8 @@ fun SettingsSheet(
     state: AppUiState,
     onDismiss: () -> Unit,
     onRenderQualityChange: (RenderQuality) -> Unit,
+    onPageZoomChange: (Int) -> Unit,
+    onDesktopModeChange: (Boolean) -> Unit,
     onAutoIdleMinimizeChange: (Boolean) -> Unit,
     onAutoIdleTouchLockChange: (Boolean) -> Unit,
     onGlobalMutedChange: (Boolean) -> Unit,
@@ -89,7 +91,84 @@ fun SettingsSheet(
                 }
             }
 
-            // 1. Qualidade 3D WebGL
+            // 1. Zoom da Interface / Página (50% - 150%) + Modo Desktop
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF171E35))
+                    .padding(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Zoom da Página / Interface",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
+                    Text(
+                        text = "${state.pageZoomPct}%",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF22D3EE)
+                    )
+                }
+                Text(
+                    text = "Diminua (60%–85%) para encolher HUDs grandes ou use pinça na tela",
+                    fontSize = 12.sp,
+                    color = Color(0xFF94A3B8)
+                )
+                Spacer(Modifier.height(10.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    for (preset in listOf(60, 75, 85, 100, 125)) {
+                        val selected = state.pageZoomPct == preset
+                        Text(
+                            text = "$preset%",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (selected) Color.White else Color(0xFFCBD5E1),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) Color(0xFF6D5EFC) else Color(0xFF0F1528))
+                                .border(
+                                    1.dp,
+                                    if (selected) Color(0xFF22D3EE) else Color(0xFF2B355B),
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .clickable { onPageZoomChange(preset) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Slider(
+                    value = state.pageZoomPct.toFloat(),
+                    onValueChange = { onPageZoomChange(((it / 5f).roundToInt() * 5).coerceIn(50, 150)) },
+                    valueRange = 50f..150f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color(0xFF22D3EE),
+                        activeTrackColor = Color(0xFF6D5EFC),
+                        inactiveTrackColor = Color(0xFF0F1528)
+                    )
+                )
+                HorizontalDivider(color = Color(0xFF253052))
+                Spacer(Modifier.height(8.dp))
+                SettingToggleRow(
+                    title = "Modo Desktop (Viewport amplo)",
+                    subtitle = "Simula tela de computador caso a interface mobile fique cortada",
+                    checked = state.desktopMode,
+                    onCheckedChange = onDesktopModeChange
+                )
+            }
+
+            // 2. Qualidade 3D WebGL
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -269,7 +348,7 @@ fun SettingsSheet(
             }
 
             Text(
-                text = "IdleNav v1.0.0 • Trinity Mídia Digital e Tecnologia LTDA - ME",
+                text = "IdleNav v1.0.1 • Trinity Mídia Digital e Tecnologia LTDA - ME",
                 fontSize = 11.sp,
                 color = Color(0xFF64748B),
                 modifier = Modifier.align(Alignment.CenterHorizontally)

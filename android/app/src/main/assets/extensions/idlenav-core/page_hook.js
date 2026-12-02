@@ -3,11 +3,30 @@
   window.__idlenavPageHook = true;
   window.__idlenavIdleTotal = false;
   window.__idlenavQuality = "native";
+  window.__idlenavZoomPct = 100;
   window.__idlenavMuted = false;
 
   let curtainEl = null;
   const audioContexts = new Set();
   const nativeDpr = Math.max(window.devicePixelRatio || 1, 1);
+
+  // 1b. Configurable page UI zoom (50% - 150%) using CSS zoom + resize event
+  function applyPageZoom(pct) {
+    const num = Math.max(50, Math.min(150, Math.round(Number(pct) || 100)));
+    window.__idlenavZoomPct = num;
+    const applyToRoot = () => {
+      try {
+        if (!document.documentElement) return;
+        document.documentElement.style.zoom = num === 100 ? "" : (num / 100).toFixed(2);
+        window.dispatchEvent(new Event("resize"));
+      } catch (_) {}
+    };
+    if (document.documentElement) {
+      applyToRoot();
+    } else {
+      window.addEventListener("DOMContentLoaded", applyToRoot, { once: true });
+    }
+  }
 
   // 1. Visibility spoof (safe MAIN world getters, no global addEventListener override)
   try {
@@ -133,6 +152,7 @@
     if (!p || typeof p !== "object") return;
     if (p.cmd === "set_idle_total") applyIdleTotal(!!p.enabled);
     if (p.cmd === "set_render_quality") applyRenderQuality(p.quality);
+    if (p.cmd === "set_zoom") applyPageZoom(p.zoomPct);
     if (p.cmd === "set_muted") applyMute(!!p.muted);
   });
 })();

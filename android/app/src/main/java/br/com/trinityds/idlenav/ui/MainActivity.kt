@@ -71,6 +71,8 @@ class MainActivity : ComponentActivity() {
                     onDeactivateTouchProtection = viewModel::deactivateTouchProtection,
                     onTouchDimPercentChange = viewModel::setTouchDimPercent,
                     onRenderQualityChange = viewModel::setRenderQuality,
+                    onPageZoomChange = viewModel::setPageZoomPct,
+                    onDesktopModeChange = viewModel::setDesktopMode,
                     onAutoIdleMinimizeChange = viewModel::setAutoIdleOnMinimize,
                     onAutoIdleTouchLockChange = viewModel::setAutoIdleOnTouchLock,
                     onGlobalMutedChange = viewModel::setGlobalMuted,

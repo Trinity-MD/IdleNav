@@ -23,6 +23,8 @@ data class PersistedConfig(
     val touchDimPercent: Int = 92,
     val blockIdleExtEnabled: Boolean = false,
     val renderQuality: RenderQuality = RenderQuality.NATIVE,
+    val pageZoomPct: Int = 100,
+    val desktopMode: Boolean = false,
     val autoIdleOnMinimize: Boolean = true,
     val autoIdleOnTouchLock: Boolean = true,
     val globalMuted: Boolean = false,
@@ -68,6 +70,8 @@ class ConfigRepository(context: Context) {
                 touchDimPercent = root.optInt("touchDimPercent", 92).coerceIn(1, 100),
                 blockIdleExtEnabled = root.optBoolean("blockIdleExtEnabled", false),
                 renderQuality = qual,
+                pageZoomPct = root.optInt("pageZoomPct", 100).coerceIn(50, 150),
+                desktopMode = root.optBoolean("desktopMode", false),
                 autoIdleOnMinimize = root.optBoolean("autoIdleOnMinimize", true),
                 autoIdleOnTouchLock = root.optBoolean("autoIdleOnTouchLock", true),
                 globalMuted = root.optBoolean("globalMuted", false),
@@ -99,6 +103,8 @@ class ConfigRepository(context: Context) {
         root.put("touchDimPercent", config.touchDimPercent.coerceIn(1, 100))
         root.put("blockIdleExtEnabled", config.blockIdleExtEnabled)
         root.put("renderQuality", config.renderQuality.key)
+        root.put("pageZoomPct", config.pageZoomPct.coerceIn(50, 150))
+        root.put("desktopMode", config.desktopMode)
         root.put("autoIdleOnMinimize", config.autoIdleOnMinimize)
         root.put("autoIdleOnTouchLock", config.autoIdleOnTouchLock)
         root.put("globalMuted", config.globalMuted)

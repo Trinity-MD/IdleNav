@@ -23,7 +23,7 @@ Acesse a página oficial de [**GitHub Releases**](https://github.com/Trinity-MD/
 |---|---|---|
 | **Windows — Instalador (.exe)** *(Recomendado)* | [`IdleNav-Setup-v1.0.0.exe`](https://github.com/Trinity-MD/IdleNav/releases/download/v1.0.0/IdleNav-Setup-v1.0.0.exe) | Instala em um clique com atalhos no Menu Iniciar / Área de Trabalho e desinstalador integrado. |
 | **Windows — Versão Portátil (.zip)** | [`IdleNav-Portable-v1.0.0.zip`](https://github.com/Trinity-MD/IdleNav/releases/download/v1.0.0/IdleNav-Portable-v1.0.0.zip) | Basta extrair em qualquer pasta e abrir o `idlenav.exe` (sem precisar instalar). |
-| **Android — APK Direto (`arm64-v8a`)** | [`IdleNav-Android-v1.0.0-arm64.apk`](https://github.com/Trinity-MD/IdleNav/releases/download/v1.0.0/IdleNav-Android-v1.0.0-arm64.apk) | Para Android 8.0+ (99% dos celulares modernos). Baixe e instale direto enquanto a versão da Play Store aguarda revisão. |
+| **Android — APK Direto (`arm64-v8a`, `v1.0.1`)** | [`IdleNav-Android-v1.0.1-arm64.apk`](https://github.com/Trinity-MD/IdleNav/releases/download/v1.0.1/IdleNav-Android-v1.0.1-arm64.apk) | Para Android 8.0+ (inclui Zoom da Página 50%–150%, Modo Desktop e pinça livre enquanto a Play Store analisa). |
 
 > **Windows:** requer Windows 10/11 (x64) com **Microsoft Edge WebView2 Runtime** (já vem instalado por padrão no Windows 10/11). Contas e sessões ficam salvas em `%LOCALAPPDATA%\IdleNav\`.
 > **Android:** antes de instalar pela Google Play Store no futuro, desinstale o APK direto do GitHub (a Play Store utiliza assinatura gerenciada pelo Play App Signing).

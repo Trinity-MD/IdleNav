@@ -36,6 +36,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         geckoManager.initialize(
             blockIdleEnabled = loaded.blockIdleExtEnabled,
             quality = loaded.renderQuality,
+            zoomPct = loaded.pageZoomPct,
+            desktopMode = loaded.desktopMode,
             muted = loaded.globalMuted
         )
 
@@ -46,6 +48,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             slot2AccountId = resolveSlot2(loaded.accounts, loaded.slot1AccountId, loaded.slot2AccountId),
             touchProtection = TouchProtectionState(active = false, dimPercent = loaded.touchDimPercent),
             renderQuality = loaded.renderQuality,
+            pageZoomPct = loaded.pageZoomPct,
+            desktopMode = loaded.desktopMode,
             autoIdleOnMinimize = loaded.autoIdleOnMinimize,
             autoIdleOnTouchLock = loaded.autoIdleOnTouchLock,
             globalMuted = loaded.globalMuted,
@@ -99,6 +103,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 touchDimPercent = s.touchProtection.dimPercent,
                 blockIdleExtEnabled = blockIdleEnabled,
                 renderQuality = s.renderQuality,
+                pageZoomPct = s.pageZoomPct,
+                desktopMode = s.desktopMode,
                 autoIdleOnMinimize = s.autoIdleOnMinimize,
                 autoIdleOnTouchLock = s.autoIdleOnTouchLock,
                 globalMuted = s.globalMuted,
@@ -120,6 +126,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             autoIdleOnMinimize = s.autoIdleOnMinimize,
             autoIdleOnTouchLock = s.autoIdleOnTouchLock,
             renderQuality = s.renderQuality,
+            pageZoomPct = s.pageZoomPct,
+            desktopMode = s.desktopMode,
             globalMuted = s.globalMuted
         )
 
@@ -214,6 +222,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setRenderQuality(quality: RenderQuality) {
         _uiState.update { it.copy(renderQuality = quality) }
+        persist()
+        syncEngineAndService()
+    }
+
+    fun setPageZoomPct(pct: Int) {
+        _uiState.update { it.copy(pageZoomPct = pct.coerceIn(50, 150)) }
+        persist()
+        syncEngineAndService()
+    }
+
+    fun setDesktopMode(enabled: Boolean) {
+        _uiState.update { it.copy(desktopMode = enabled) }
         persist()
         syncEngineAndService()
     }

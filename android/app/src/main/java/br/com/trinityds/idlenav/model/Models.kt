@@ -57,6 +57,8 @@ data class AppUiState(
     val appInBackground: Boolean = false,
     val touchProtection: TouchProtectionState = TouchProtectionState(),
     val renderQuality: RenderQuality = RenderQuality.NATIVE,
+    val pageZoomPct: Int = 100,
+    val desktopMode: Boolean = false,
     val autoIdleOnMinimize: Boolean = true,
     val autoIdleOnTouchLock: Boolean = true,
     val globalMuted: Boolean = false,
