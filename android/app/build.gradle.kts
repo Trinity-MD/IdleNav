@@ -83,6 +83,7 @@ val keystoreProperties = Properties().apply {
 val hasReleaseSigning = keystorePropertiesFile.isFile &&
     !keystoreProperties.getProperty("storeFile").isNullOrBlank() &&
     !keystoreProperties.getProperty("keyAlias").isNullOrBlank()
+val arm64Only = (project.findProperty("abiArm64Only") as? String)?.toBoolean() == true
 
 android {
     namespace = "br.com.trinityds.idlenav"
@@ -96,7 +97,7 @@ android {
         versionName = "1.0.0"
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += if (arm64Only) listOf("arm64-v8a") else listOf("arm64-v8a", "x86_64")
         }
     }
 
