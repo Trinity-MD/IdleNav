@@ -105,6 +105,8 @@
     const names = new Map(Object.entries(FALLBACK_NAMES));
     const recipes = new Map();
     const prices = new Map();
+    const sacks = {};
+    let sackTiers = null;
 
     const getName = (id) => {
       if (cat && typeof cat.nomeItem === 'function') {
@@ -411,12 +413,56 @@
       }
     }
 
-    return { names, recipes, prices };
+    if (cat && cat.SACOS && typeof cat.SACOS === 'object') {
+      for (const [tema, sInfo] of Object.entries(cat.SACOS)) {
+        if (!sInfo) continue;
+        sacks[tema] = {
+          nome: sInfo.nome || `Saco de ${formatIdTitle(tema)}`,
+          itens: Array.isArray(sInfo.itens) ? sInfo.itens.slice() : [],
+        };
+      }
+    }
+    if (cat && Array.isArray(cat.TAMANHOS_SACO) && cat.TAMANHOS_SACO.length > 0) {
+      sackTiers = cat.TAMANHOS_SACO.map((t, idx) => ({
+        nome: (t && t.nome) || `Tier ${idx + 1}`,
+        cap: Number(t && t.cap) || 640,
+        encantados: Boolean(t && t.encantados),
+      }));
+    }
+
+    return { names, recipes, prices, sacks, sackTiers };
   }
+
+  const DEFAULT_SACK_TIERS = [
+    { nome: 'Pequeno', cap: 640, encantados: false },
+    { nome: 'Médio', cap: 2240, encantados: false },
+    { nome: 'Grande', cap: 20160, encantados: false },
+    { nome: 'Encantado', cap: 20160, encantados: true },
+  ];
+
+  const DEFAULT_SACKS_DEF = {
+    mineracao: { nome: 'Saco de Mineração', itens: ['cobblestone', 'hard_stone', 'coal', 'raw_iron', 'raw_gold', 'raw_copper', 'redstone', 'lapis_lazuli', 'diamond', 'emerald', 'flint', 'obsidian', 'mithril', 'titanium'] },
+    floresta: { nome: 'Saco do Lenhador', itens: ['oak_log', 'oak_sapling', 'apple'] },
+    agronomia: { nome: 'Saco de Agronomia', itens: ['wheat', 'wheat_seeds', 'carrot', 'potato', 'egg', 'beef', 'leather', 'white_wool'] },
+    combate: { nome: 'Saco de Combate', itens: ['rotten_flesh', 'bone', 'string', 'spider_eye', 'arrow'] },
+    nether: { nome: 'Saco do Nether', itens: ['netherrack', 'quartz', 'gold_nugget', 'ghast_tear', 'ancient_debris', 'magma_cream', 'blaze_rod'] },
+    pesca: { nome: 'Saco de Pesca', itens: ['cod', 'salmon', 'pufferfish', 'tropical_fish', 'ink_sac', 'lily_pad'] },
+    lava: { nome: 'Saco da Lava', itens: ['magma_fish', 'moogma_pelt', 'lava_shell', 'horn_of_taurus', 'thunder_shards', 'magma_lord_fragment', 'flaming_heart'] },
+    end: { nome: 'Saco do End', itens: ['ender_pearl', 'end_stone', 'chorus_fruit'] },
+    gemas: {
+      nome: 'Saco de Gemas',
+      itens: ['ruby', 'amber', 'amethyst', 'jade', 'sapphire', 'topaz'].flatMap((g) =>
+        ['rough', 'flawed', 'fine', 'flawless', 'perfect'].map((t) => `${g}_${t}`)
+      ),
+    },
+    trofeu: { nome: 'Saco de Troféus', itens: [] },
+  };
 
   let catalogNames = new Map(Object.entries(FALLBACK_NAMES));
   let catalogRecipes = createFallbackRecipes();
   let catalogPrices = new Map();
+  let catalogSacks = { ...DEFAULT_SACKS_DEF };
+  let catalogSackTiers = DEFAULT_SACK_TIERS.slice();
   let catalogLoadedFull = false;
   let catalogSource = 'minimal'; // 'minimal' | 'embedded' | 'live'
   let catalogLoadingPromise = null;
@@ -474,6 +520,21 @@
     return catalogNames.get(id) || formatIdTitle(id);
   }
 
+  function findEnchantedFor(baseId) {
+    if (!baseId) return null;
+    const directId = 'ench_' + baseId;
+    const directRec = catalogRecipes.get(directId);
+    if (directRec && directRec.ingredients && directRec.ingredients[baseId] > 0) {
+      return { enchId: directId, ratio: Number(directRec.ingredients[baseId]) || 160 };
+    }
+    for (const r of catalogRecipes.values()) {
+      if (r.fonte === 'ENCANTADOS' && r.ingredients && r.ingredients[baseId] > 0) {
+        return { enchId: r.id, ratio: Number(r.ingredients[baseId]) || 160 };
+      }
+    }
+    return null;
+  }
+
   async function ensureCatalogLoaded() {
     if (catalogLoadedFull) return true;
     if (!hasWindow || !window.location || !/^https?:/i.test(window.location.origin)) return false;
@@ -492,6 +553,12 @@
           catalogNames = built.names;
           catalogRecipes = built.recipes;
           catalogPrices = built.prices || new Map();
+          if (built.sacks && Object.keys(built.sacks).length > 0) {
+            catalogSacks = { ...DEFAULT_SACKS_DEF, ...built.sacks };
+          }
+          if (Array.isArray(built.sackTiers) && built.sackTiers.length > 0) {
+            catalogSackTiers = built.sackTiers;
+          }
           catalogLoadedFull = true;
           catalogSource = 'live';
           return true;
@@ -645,6 +712,7 @@
         outQty: recipe ? Number(recipe.outQty) || 1 : 1,
         hasRecipe: Boolean(recipe),
         isBaseLeaf: !canExpand,
+        canCraftMissing: missing > 0 && children.length > 0 && children.every((c) => c.missing === 0 || c.canCraftMissing),
         children,
       };
     }
@@ -707,39 +775,67 @@
   const STORAGE_SESSION_PREFIX = 'bi_v2_sessao_';
   const STORAGE_LOST_HIST_PREFIX = 'bi_ext_v2_lost_hist_';
 
-  const DEFAULT_PREFS = {
-    panelOpen: (typeof window !== 'undefined' ? window.innerWidth > 760 : false),
-    showMetrics: true,
-    showCraft: true,
-    showLost: true,
-    showMiniHud: false,
-    onDemand: false,
-    period: 'session', // 'session' | 'hour'
-    lostPeriod: 'all', // 'all' | '1440' | '720' | '360' | '180' | '60' | '30' | '15'
-    tutorialSeen: false,
-    selectedRecipeId: 'hot_potato_book',
-    targetQty: 1,
-    categoryFilter: 'Todos',
-    searchQuery: '',
-    favorites: ['hot_potato_book', 'ench_baked_potato', 'ench_potato'],
-    sources: defaultSources(),
-    miniHudPos: null,
-  };
+  function isMobileViewport() {
+    return Boolean(hasWindow && window.innerWidth <= 760);
+  }
+
+  function makeDefaultPrefs() {
+    const mobile = isMobileViewport();
+    return {
+      panelOpen: !mobile,
+      showMetrics: !mobile,
+      showCraft: true,
+      showLost: false,
+      showSacks: false,
+      showMiniHud: false,
+      onDemand: false,
+      period: 'session', // 'session' | 'hour'
+      lostPeriod: 'all', // 'all' | '1440' | '720' | '360' | '180' | '60' | '30' | '15'
+      selectedSacks: [], // [] = todos os sacos possuídos
+      sacksHideEmpty: false,
+      sacksSearch: '',
+      tutorialSeen: false,
+      selectedRecipeId: 'hot_potato_book',
+      targetQty: 1,
+      categoryFilter: 'Todos',
+      searchQuery: '',
+      favorites: ['hot_potato_book', 'ench_baked_potato', 'ench_potato'],
+      sources: defaultSources(),
+      miniHudPos: null,
+    };
+  }
+
+  const DEFAULT_PREFS = makeDefaultPrefs();
 
   function loadPrefs() {
-    if (!hasWindow || !window.localStorage) return { ...DEFAULT_PREFS };
+    const base = makeDefaultPrefs();
+    if (!hasWindow || !window.localStorage) return base;
     try {
       const raw = window.localStorage.getItem(STORAGE_PREFS_KEY);
-      if (!raw) return { ...DEFAULT_PREFS };
+      if (!raw) return base;
       const parsed = JSON.parse(raw);
-      return {
-        ...DEFAULT_PREFS,
+      const merged = {
+        ...base,
         ...parsed,
         sources: { ...defaultSources(), ...(parsed.sources || {}) },
-        favorites: Array.isArray(parsed.favorites) ? parsed.favorites : DEFAULT_PREFS.favorites,
+        favorites: Array.isArray(parsed.favorites) ? parsed.favorites : base.favorites,
+        selectedSacks: Array.isArray(parsed.selectedSacks) ? parsed.selectedSacks : [],
       };
+      if (isMobileViewport()) {
+        // No mobile, garante somente 1 seção visível por vez para não empilhar/espremer
+        if (merged.showCraft) {
+          merged.showMetrics = false; merged.showLost = false; merged.showSacks = false;
+        } else if (merged.showMetrics) {
+          merged.showLost = false; merged.showSacks = false;
+        } else if (merged.showLost) {
+          merged.showSacks = false;
+        } else if (!merged.showSacks) {
+          merged.showCraft = true;
+        }
+      }
+      return merged;
     } catch (_) {
-      return { ...DEFAULT_PREFS };
+      return base;
     }
   }
 
@@ -1058,46 +1154,131 @@
     };
   }
 
+  function computeSacksReport(estado) {
+    if (!estado || typeof estado !== 'object') return null;
+    const sacosOwned = estado.sacos && typeof estado.sacos === 'object' ? estado.sacos : {};
+    const sacosN = estado.sacosN && typeof estado.sacosN === 'object' ? estado.sacosN : {};
+    const sacoExtra = estado.sacoExtra && typeof estado.sacoExtra === 'object' ? estado.sacoExtra : {};
+    const storedBag = estado.guardado && estado.guardado.saco && typeof estado.guardado.saco === 'object'
+      ? estado.guardado.saco
+      : {};
+
+    const vagasMax = 9 + Math.min(18, Math.max(0, Number(estado.sacoVagasExtra) || 0));
+    let vagasUsadas = 0;
+
+    const sacks = [];
+    for (const key of Object.keys(sacosOwned)) {
+      const rawTier = sacosOwned[key];
+      if (rawTier === undefined || rawTier === null) continue;
+      const tierIdx = Math.max(0, Math.floor(Number(rawTier) || 0));
+      const tierDef = catalogSackTiers[tierIdx] || catalogSackTiers[0] || { nome: `Tier ${tierIdx + 1}`, cap: 640, encantados: false };
+      const count = Math.max(1, Math.floor(Number(sacosN[key]) || 1));
+      const extraCap = Math.max(0, Math.floor(Number(sacoExtra[key]) || 0));
+      const cap = (Number(tierDef.cap) || 640) * count + extraCap;
+      vagasUsadas += count;
+
+      const def = catalogSacks[key] || DEFAULT_SACKS_DEF[key] || { nome: `Saco ${formatIdTitle(key)}`, itens: [] };
+      const baseItems = Array.isArray(def.itens) ? def.itens.slice() : [];
+      const itemSet = new Set(baseItems);
+
+      if (tierDef.encantados) {
+        for (const baseId of baseItems) {
+          const ench = findEnchantedFor(baseId);
+          if (ench && ench.enchId && !itemSet.has(ench.enchId) && Number(storedBag[ench.enchId]) > 0) {
+            itemSet.add(ench.enchId);
+          }
+        }
+      }
+
+      const items = Array.from(itemSet).map((itemId) => {
+        const qty = Math.max(0, Math.floor(Number(storedBag[itemId]) || 0));
+        const free = Math.max(0, cap - qty);
+        const pct = cap > 0 ? Math.min(100, (qty / cap) * 100) : 0;
+        const ench = findEnchantedFor(itemId);
+        let enchPossible = null;
+        if (ench && ench.ratio > 0) {
+          enchPossible = {
+            enchId: ench.enchId,
+            enchName: itemName(ench.enchId),
+            ratio: ench.ratio,
+            possible: Math.floor(qty / ench.ratio),
+            leftover: qty % ench.ratio,
+          };
+        }
+        return {
+          id: itemId,
+          name: itemName(itemId),
+          qty,
+          cap,
+          free,
+          pct,
+          enchPossible,
+        };
+      });
+
+      sacks.push({
+        key,
+        name: def.nome || `Saco ${formatIdTitle(key)}`,
+        tierIdx,
+        tierName: tierDef.nome,
+        count,
+        cap,
+        items,
+      });
+    }
+
+    return { vagasUsadas, vagasMax, sacks };
+  }
+
   const TUTORIAL_STEPS = [
     {
       title: '1. O que é a extensão BlockIdle?',
-      body: 'A extensão faz leitura 100% passiva dos dados que o próprio jogo já carrega (/api/estado e eventos), organizando tudo em tempo real sem clicar por você e sem enviar comandos extras ao servidor.',
+      body: 'A extensão faz leitura 100% passiva dos dados que o próprio jogo carrega (/api/estado), organizando métricas, crafts, perdidos e sacos em tempo real — sem clicar por você e sem enviar comandos extras.',
       bullets: [
-        'Totalmente segura: apenas lê e exibe métricas locais no seu navegador.',
-        'Os dados de sessão e histórico de perdidos ficam salvos por conta no seu aparelho.',
+        'Totalmente segura: apenas lê e calcula localmente no seu navegador.',
+        'Histórico de sessão e de itens perdidos ficam salvos por conta no seu aparelho.',
       ],
     },
     {
-      title: '2. 📊 Métricas & Produtividade',
-      body: 'Acompanhe seu ritmo de farm por sessão ou na última hora: ondas concluídas, tempo médio, XP/h, Ouro/h e todos os drops com projeção horária.',
+      title: '2. Botões da Barra Superior',
+      body: 'Cada botão no topo do painel controla uma função:',
+      bullets: [
+        '📊 Métricas · ⚒️ Craft · 💀 Perdidos · 🎒 Sacos: alternam ou exibem cada módulo.',
+        '🎯 HUD: abre uma barrinha compacta flutuante na tela (você pode arrastá-la com o dedo/mouse!).',
+        '⚡ AoVivo / 💤 SobDem: alterna entre atualizar sozinho ou pausar até clicar em ↻ Atualizar.',
+        '📋 JSON: copia o estado útil da conta (F5 1x se ainda não capturou) · ❓ Ajuda: abre este guia · »: recolhe o painel.',
+      ],
+    },
+    {
+      title: '3. 📊 Métricas & Produtividade',
+      body: 'Acompanhe seu ritmo de farm por sessão ou na última hora: ondas concluídas, tempo médio, XP/h, Ouro/h e drops com projeção horária.',
       bullets: [
         'Use o botão ↻ no topo de Métricas quando quiser zerar a contagem da sessão atual.',
-        'Clique em Dê F5 1x caso abra o jogo com o painel já carregado e ainda não tenha capturado o primeiro estado.',
+        'Toque em 📋 F5 1x / recarregue o jogo 1x caso abra o painel após o login inicial.',
       ],
     },
     {
-      title: '3. ⚒️ Objetivo / Craft Automático',
-      body: 'Escolha qualquer receita do catálogo completo (971+ receitas), filtre por categoria ou busque pelo nome e favorite com ★ os itens que mais crafta.',
+      title: '4. ⚒️ Objetivo / Craft Automático',
+      body: 'Consulte 971+ receitas, filtre por categoria, marque ★ nos favoritos e use Máx para ver quantos já pode craftar agora.',
       bullets: [
-        'O painel soma automaticamente Mochila, Baús, Saco/Bolsas, Fazenda e Minions (você pode ligar/desligar cada fonte).',
-        'Use Máx para calcular quantos crafts já dá para fazer agora e veja na árvore recursiva exatamente o que falta e o ETA.',
+        'Na árvore: ✅ Pronto (já tem feito), ⚒️ Craftar X (já tem todos os materiais, basta fabricar!) e Falta X (precisa farmar itens base).',
+        'Soma automaticamente Mochila, Baús, Saco/Bolsas, Fazenda e Minions.',
       ],
     },
     {
-      title: '4. 💀 Lista de Itens Perdidos',
-      body: 'Mostra os itens descartados/perdidos (campo perdidos do estado.json) quando a mochila fica cheia ou há excesso de drops, com alerta visual se você estiver perdendo itens agora.',
+      title: '5. 💀 Lista de Itens Perdidos',
+      body: 'Exibe os itens descartados/perdidos (estado.perdidos) quando a mochila fica cheia, com alerta caso esteja perdendo itens agora.',
       bullets: [
-        'Geral exibe o acumulado total do save.',
-        'Use os botões clicáveis 24h, 12h, 6h, 3h, 1h, 30m e 15m para ver exatamente quanto foi perdido naquele período.',
+        'Geral mostra todo o acumulado do save.',
+        'Clique em 24h, 12h, 6h, 3h, 1h, 30m ou 15m para ver exatamente quanto foi perdido naquele período.',
       ],
     },
     {
-      title: '5. ⚡ Controles Rápidos & Dicas',
-      body: 'Personalize o painel como preferir pela barra superior:',
+      title: '6. 🎒 Monitor de Sacos',
+      body: 'Mostra os itens dentro de cada saco que sua conta possui, quanto falta para encher e quantos encantados dá para compactar.',
       bullets: [
-        'Ligue/desligue 📊 Métricas, ⚒️ Craft e 💀 Perdidos para focar só no que você usa.',
-        '⚡ AoVivo / 💤 SobDem permite pausar atualizações visuais automáticas.',
-        '🎯 HUD abre uma barrinha flutuante compacta e 📋 JSON copia o estado resumido (ou Shift+Clique para completo).',
+        'Clique nos chips no topo para selecionar 1 ou vários sacos ao mesmo tempo (ou Todos).',
+        'A barra colorida indica lotação (verde, âmbar perto do limite e vermelho quando cheio).',
       ],
     },
   ];
@@ -1285,6 +1466,8 @@
           names: Object.fromEntries(catalogNames),
           prices: Object.fromEntries(catalogPrices),
           recipes: Array.from(catalogRecipes.values()),
+          sacks: catalogSacks,
+          sackTiers: catalogSackTiers,
         });
       }
     });
@@ -1454,6 +1637,7 @@
   let craftListEl = null;
   let craftResultEl = null;
   let lostBodyEl = null;
+  let sacksBodyEl = null;
   let tutorialOverlayEl = null;
   let tutorialBannerEl = null;
   let tutorialStepIndex = 0;
@@ -1497,6 +1681,11 @@
         right: 0;
         top: auto !important;
         border-radius: 12px 0 0 0;
+      }
+      #bi-dock-pill {
+        left: 10px;
+        right: auto;
+        bottom: 10px;
       }
     }
     .bi-top-bar {
@@ -1552,9 +1741,9 @@
       display: flex;
       flex-direction: column;
       min-height: 0;
-      flex: 1 1 50%;
+      flex: 1 1 0;
     }
-    .bi-section.bi-hidden { display: none; }
+    .bi-section.bi-hidden { display: none !important; }
     .bi-section.bi-full { flex: 1 1 100%; }
     .bi-section + .bi-section:not(.bi-hidden) {
       border-top: 2px solid #262D42;
@@ -1668,6 +1857,7 @@
     .bi-tree-name { font-weight: 600; color: #E2E8F0; }
     .bi-tree-nums { font-size: 10.5px; color: #94A3B8; text-align: right; }
     .bi-ok { color: #4ADE80; font-weight: 600; }
+    .bi-craftable { color: #38BDF8; font-weight: 600; }
     .bi-miss { color: #F87171; font-weight: 600; }
     .bi-warn { color: #FBBF24; font-weight: 600; }
     .bi-table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
@@ -1707,10 +1897,9 @@
     .bi-float-btn:hover { background: #1E2436; }
     #bi-mini-hud {
       position: fixed;
-      left: 50%;
-      top: 8px;
-      transform: translateX(-50%);
-      background: rgba(18, 21, 30, 0.92);
+      left: 10px;
+      top: 56px;
+      background: rgba(18, 21, 30, 0.94);
       border: 1px solid #262D42;
       border-left: 3px solid #6366F1;
       color: #F1F5F9;
@@ -1719,14 +1908,83 @@
       font-size: 11px;
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
       pointer-events: auto;
       cursor: move;
+      touch-action: none;
+      user-select: none;
       z-index: 999994;
       box-shadow: 0 4px 16px rgba(0,0,0,0.45);
       white-space: nowrap;
+      max-width: calc(100vw - 20px);
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
-    #bi-mini-hud.bi-hidden { display: none; }
+    #bi-mini-hud.bi-hidden { display: none !important; }
+    .bi-sack-group {
+      background: rgba(16, 185, 129, 0.06);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      border-radius: 8px;
+      padding: 8px;
+      margin-bottom: 8px;
+    }
+    .bi-sack-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 7px;
+    }
+    .bi-sack-title { font-size: 12px; font-weight: 700; color: #34D399; }
+    .bi-sack-meta { font-size: 10px; color: #6EE7B7; }
+    .bi-sack-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+    .bi-sack-item {
+      background: #141926;
+      border: 1px solid #262D42;
+      border-radius: 6px;
+      padding: 6px 7px;
+      min-width: 0;
+    }
+    .bi-sack-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 4px;
+      margin-bottom: 3px;
+    }
+    .bi-sack-name {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: #E2E8F0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .bi-sack-qty { font-size: 11px; font-weight: 700; color: #F8FAFC; white-space: nowrap; }
+    .bi-sack-ratio {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 9.5px;
+      color: #94A3B8;
+      margin-bottom: 3px;
+    }
+    .bi-sack-bar {
+      height: 4px;
+      background: #0D0F14;
+      border-radius: 2px;
+      overflow: hidden;
+      margin-bottom: 3px;
+    }
+    .bi-sack-fill { height: 100%; background: #22C55E; transition: width 0.2s ease; }
+    .bi-sack-fill.warn { background: #F59E0B; }
+    .bi-sack-fill.full { background: #EF4444; }
+    .bi-sack-free { font-size: 9.5px; color: #64748B; }
+    .bi-sack-ench { font-size: 9.5px; color: #38BDF8; margin-top: 2px; font-weight: 600; }
     .bi-period-bar {
       display: flex;
       flex-wrap: wrap;
@@ -1860,26 +2118,34 @@
     const secM = rootEl.querySelector('#bi-sec-metrics');
     const secC = rootEl.querySelector('#bi-sec-craft');
     const secL = rootEl.querySelector('#bi-sec-lost');
-    if (!uiPrefs.showMetrics && !uiPrefs.showCraft && !uiPrefs.showLost) {
+    const secS = rootEl.querySelector('#bi-sec-sacks');
+    if (!uiPrefs.showMetrics && !uiPrefs.showCraft && !uiPrefs.showLost && !uiPrefs.showSacks) {
       uiPrefs.showCraft = true;
     }
 
-    const visibleCount = (uiPrefs.showMetrics ? 1 : 0) + (uiPrefs.showCraft ? 1 : 0) + (uiPrefs.showLost ? 1 : 0);
+    const visibleCount = (uiPrefs.showMetrics ? 1 : 0)
+      + (uiPrefs.showCraft ? 1 : 0)
+      + (uiPrefs.showLost ? 1 : 0)
+      + (uiPrefs.showSacks ? 1 : 0);
     secM.classList.toggle('bi-hidden', !uiPrefs.showMetrics);
     secC.classList.toggle('bi-hidden', !uiPrefs.showCraft);
     if (secL) secL.classList.toggle('bi-hidden', !uiPrefs.showLost);
+    if (secS) secS.classList.toggle('bi-hidden', !uiPrefs.showSacks);
 
     secM.classList.toggle('bi-full', uiPrefs.showMetrics && visibleCount === 1);
     secC.classList.toggle('bi-full', uiPrefs.showCraft && visibleCount === 1);
     if (secL) secL.classList.toggle('bi-full', uiPrefs.showLost && visibleCount === 1);
+    if (secS) secS.classList.toggle('bi-full', uiPrefs.showSacks && visibleCount === 1);
 
     const bm = rootEl.querySelector('#bi-btn-tog-metrics');
     const bc = rootEl.querySelector('#bi-btn-tog-craft');
     const bl = rootEl.querySelector('#bi-btn-tog-lost');
+    const bs = rootEl.querySelector('#bi-btn-tog-sacks');
     const bh = rootEl.querySelector('#bi-btn-tog-hud');
     if (bm) bm.className = uiPrefs.showMetrics ? 'bi-chip active' : 'bi-chip';
     if (bc) bc.className = uiPrefs.showCraft ? 'bi-chip active' : 'bi-chip';
     if (bl) bl.className = uiPrefs.showLost ? 'bi-chip active' : 'bi-chip';
+    if (bs) bs.className = uiPrefs.showSacks ? 'bi-chip active' : 'bi-chip';
     if (bh) bh.className = uiPrefs.showMiniHud ? 'bi-chip active' : 'bi-chip';
 
     if (tutorialBannerEl) {
@@ -2080,7 +2346,9 @@
 
     const statusBadge = node.missing === 0
       ? `<span class="bi-ok">✅ Pronto</span>`
-      : `<span class="bi-miss">Falta ${fmtInt(node.missing)}</span>`;
+      : (node.canCraftMissing
+        ? `<span class="bi-craftable" title="Todos os materiais necessários estão prontos — basta aplicar o craft">⚒️ Craftar ${fmtInt(node.missing)}</span>`
+        : `<span class="bi-miss">Falta ${fmtInt(node.missing)}</span>`);
 
     const craftNote = node.craftsNeeded > 0 && node.outQty > 1
       ? ` <span style="color:#64748B;">(${fmtInt(node.craftsNeeded)}× craft de ${node.outQty})</span>`
@@ -2207,13 +2475,13 @@
   function renderMiniHud() {
     if (!miniHudEl || !uiPrefs.showMiniHud) return;
     if (!ultimoEstado) {
-      miniHudEl.innerHTML = `<span>🎯 <b>BlockIdle</b> · Aguardando /api/estado...</span>`;
+      miniHudEl.innerHTML = `<span style="color:#64748B; font-weight:700;">⋮⋮</span><span>🎯 <b>BlockIdle</b> · Aguardando /api/estado...</span>`;
       return;
     }
     const recipe = catalogRecipes.get(uiPrefs.selectedRecipeId);
     const summary = getPeriodSummary();
     if (!recipe) {
-      miniHudEl.innerHTML = `<span>📊 Ondas: <b>${summary ? summary.wavesCount : 0}</b> · Ouro: +${summary ? fmtCompact(summary.goldPerHour) : '0'}/h</span>`;
+      miniHudEl.innerHTML = `<span style="color:#64748B; font-weight:700;">⋮⋮</span><span>📊 Ondas: <b>${summary ? summary.wavesCount : 0}</b> · Ouro: +${summary ? fmtCompact(summary.goldPerHour) : '0'}/h</span>`;
       return;
     }
     stockCache = collectStock(ultimoEstado, uiPrefs.sources);
@@ -2222,7 +2490,137 @@
     const solve = solveCraftTree(recipe.id, qty, stockCache.totals, catalogRecipes, catalogNames);
     const topMiss = Array.from(solve.missingBaseTotals.entries())[0];
     const missTxt = topMiss ? ` · Falta ${fmtInt(topMiss[1])} ${escapeHtml(itemName(topMiss[0]))}` : ' · ✅ Pronto!';
-    miniHudEl.innerHTML = `<span>🎯 <b>${escapeHtml(recipe.nome)}</b>: <b>${fmtInt(maxNow)}/${fmtInt(qty)}</b> (${solve.readyPct.toFixed(0)}%)${missTxt}</span>`;
+    miniHudEl.innerHTML = `<span style="color:#64748B; font-weight:700;">⋮⋮</span><span>🎯 <b>${escapeHtml(recipe.nome)}</b>: <b>${fmtInt(maxNow)}/${fmtInt(qty)}</b> (${solve.readyPct.toFixed(0)}%)${missTxt}</span>`;
+  }
+
+  function renderSacksSection() {
+    if (!sacksBodyEl || !uiPrefs.panelOpen || !uiPrefs.showSacks) return;
+    if (!ultimoEstado) {
+      sacksBodyEl.innerHTML = `<div class="bi-card"><div class="bi-card-title">Aguardando captura</div><div>Mova-se ou aguarde o próximo <code>/api/estado</code> para visualizar seus sacos.</div></div>`;
+      return;
+    }
+
+    const activeElId = document.activeElement ? document.activeElement.id : '';
+    const prevSelStart = activeElId === 'bi-sacks-search' ? document.activeElement.selectionStart : null;
+    const prevSelEnd = activeElId === 'bi-sacks-search' ? document.activeElement.selectionEnd : null;
+
+    const report = computeSacksReport(ultimoEstado);
+    if (!report || report.sacks.length === 0) {
+      sacksBodyEl.innerHTML = `<div class="bi-card"><div class="bi-card-title">Nenhum saco detectado</div><div class="bi-kpi-sub">Sua conta ainda não possui sacos equipados em <code>estado.sacos</code>.</div></div>`;
+      return;
+    }
+
+    const validKeys = new Set(report.sacks.map((s) => s.key));
+    const selectedSet = new Set((uiPrefs.selectedSacks || []).filter((k) => validKeys.has(k)));
+    const showingAll = selectedSet.size === 0;
+
+    const chipsHtml = [
+      `<button type="button" class="bi-cat-pill ${showingAll ? 'active' : ''}" data-sack-key="__all__">Todos (${report.sacks.length})</button>`,
+      ...report.sacks.map((s) => {
+        const active = selectedSet.has(s.key);
+        const shortName = s.name.replace(/^Saco d[oa]s?\s+/i, '').replace(/^Saco de\s+/i, '');
+        return `<button type="button" class="bi-cat-pill ${active ? 'active' : ''}" data-sack-key="${escapeHtml(s.key)}">${escapeHtml(shortName)}</button>`;
+      }),
+    ].join('');
+
+    const q = normText(uiPrefs.sacksSearch || '').trim();
+    const visibleSacks = report.sacks.filter((s) => showingAll || selectedSet.has(s.key));
+
+    const groupsHtml = visibleSacks.map((s) => {
+      const itemsFiltered = s.items.filter((it) => {
+        if (uiPrefs.sacksHideEmpty && it.qty <= 0) return false;
+        if (q && !normText(it.name).includes(q) && !normText(it.id).includes(q)) return false;
+        return true;
+      });
+
+      const itemsCards = itemsFiltered.map((it) => {
+        const pctTxt = `${it.pct.toFixed(1).replace('.', ',')}%`;
+        const fillClass = it.pct >= 98 ? 'full' : (it.pct >= 75 ? 'warn' : '');
+        const pctColor = it.pct >= 98 ? '#F87171' : (it.pct >= 75 ? '#FBBF24' : '#4ADE80');
+        const freeTxt = it.free > 0 ? `${fmtInt(it.free)} espaços livres` : '⚠️ Saco cheio!';
+        const enchHtml = it.enchPossible && it.enchPossible.possible > 0
+          ? `<div class="bi-sack-ench">${escapeHtml(it.enchPossible.enchName)} possível: <b>${fmtInt(it.enchPossible.possible)}</b> <span style="color:#94A3B8; font-weight:400;">(sobram ${fmtInt(it.enchPossible.leftover)})</span></div>`
+          : '';
+        return `
+          <div class="bi-sack-item">
+            <div class="bi-sack-top">
+              <span class="bi-sack-name" title="${escapeHtml(it.name)}">${escapeHtml(it.name)}</span>
+              <span class="bi-sack-qty">${fmtInt(it.qty)}</span>
+            </div>
+            <div class="bi-sack-ratio">
+              <span>${fmtInt(it.qty)} / ${fmtInt(it.cap)}</span>
+              <b style="color:${pctColor};">${pctTxt}</b>
+            </div>
+            <div class="bi-sack-bar"><div class="bi-sack-fill ${fillClass}" style="width:${it.pct.toFixed(1)}%;"></div></div>
+            <div class="bi-sack-free">${freeTxt}</div>
+            ${enchHtml}
+          </div>
+        `;
+      }).join('');
+
+      const multTag = s.count > 1 ? `${s.count}× ` : '';
+      return `
+        <div class="bi-sack-group">
+          <div class="bi-sack-head">
+            <span class="bi-sack-title">${escapeHtml(s.name)}</span>
+            <span class="bi-sack-meta">${multTag}${escapeHtml(s.tierName)} · Cap. ${fmtInt(s.cap)}</span>
+          </div>
+          ${itemsCards ? `<div class="bi-sack-grid">${itemsCards}</div>` : `<div class="bi-kpi-sub">Nenhum item neste filtro.</div>`}
+        </div>
+      `;
+    }).join('');
+
+    sacksBodyEl.innerHTML = `
+      <div class="bi-row" style="justify-content:space-between; margin-bottom:4px;">
+        <span style="font-size:10px; color:#94A3B8;">Vagas de saco: <b style="color:#E2E8F0;">${report.vagasUsadas}/${report.vagasMax}</b> · Clique para multi-selecionar</span>
+        <label style="display:inline-flex; align-items:center; gap:3px; font-size:10px; color:#94A3B8; cursor:pointer;">
+          <input type="checkbox" id="bi-sacks-hide-empty" ${uiPrefs.sacksHideEmpty ? 'checked' : ''} /> Só c/ itens
+        </label>
+      </div>
+      <div class="bi-cat-bar" style="margin-top:2px;">${chipsHtml}</div>
+      <div class="bi-row" style="margin-bottom:7px;">
+        <input id="bi-sacks-search" class="bi-input" type="text" placeholder="Filtrar item nos sacos (ex: couro, batata...)" value="${escapeHtml(uiPrefs.sacksSearch || '')}" />
+      </div>
+      ${groupsHtml}
+    `;
+
+    if (activeElId === 'bi-sacks-search') {
+      const inp = sacksBodyEl.querySelector('#bi-sacks-search');
+      if (inp) {
+        inp.focus();
+        if (prevSelStart !== null && prevSelEnd !== null) {
+          try { inp.setSelectionRange(prevSelStart, prevSelEnd); } catch (_) {}
+        }
+      }
+    }
+
+    sacksBodyEl.querySelectorAll('[data-sack-key]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.sackKey;
+        if (key === '__all__') {
+          uiPrefs.selectedSacks = [];
+        } else {
+          const next = new Set(uiPrefs.selectedSacks || []);
+          if (next.has(key)) next.delete(key);
+          else next.add(key);
+          uiPrefs.selectedSacks = Array.from(next);
+        }
+        savePrefs(uiPrefs);
+        renderSacksSection();
+      });
+    });
+
+    sacksBodyEl.querySelector('#bi-sacks-hide-empty')?.addEventListener('change', (ev) => {
+      uiPrefs.sacksHideEmpty = ev.target.checked;
+      savePrefs(uiPrefs);
+      renderSacksSection();
+    });
+
+    sacksBodyEl.querySelector('#bi-sacks-search')?.addEventListener('input', (ev) => {
+      uiPrefs.sacksSearch = ev.target.value;
+      savePrefs(uiPrefs);
+      renderSacksSection();
+    });
   }
 
   function renderLostSection() {
@@ -2344,6 +2742,7 @@
       renderCraftResultOnly();
     }
     if (uiPrefs.panelOpen && uiPrefs.showLost) renderLostSection();
+    if (uiPrefs.panelOpen && uiPrefs.showSacks) renderSacksSection();
     if (uiPrefs.showMiniHud) renderMiniHud();
   }
 
@@ -2376,6 +2775,7 @@
           <button type="button" id="bi-btn-tog-metrics" class="bi-chip" title="Mostrar/ocultar Métricas">📊 Métricas</button>
           <button type="button" id="bi-btn-tog-craft" class="bi-chip" title="Mostrar/ocultar Craft">⚒️ Craft</button>
           <button type="button" id="bi-btn-tog-lost" class="bi-chip" title="Mostrar/ocultar Itens Perdidos">💀 Perdidos</button>
+          <button type="button" id="bi-btn-tog-sacks" class="bi-chip" title="Mostrar/ocultar Monitor de Sacos">🎒 Sacos</button>
           <button type="button" id="bi-btn-tog-hud" class="bi-chip" title="Mini-HUD flutuante">🎯 HUD</button>
           <button type="button" id="bi-btn-ondemand" class="bi-chip" title="Alternar atualização Ao Vivo vs Sob Demanda">⚡ AoVivo</button>
           <button type="button" id="bi-btn-refresh" class="bi-chip" style="display:none;" title="Ler último /api/estado capturado">↻ Atualizar</button>
@@ -2444,6 +2844,14 @@
             </div>
             <div id="bi-lost-body" class="bi-scroll"></div>
           </section>
+
+          <section id="bi-sec-sacks" class="bi-section">
+            <div class="bi-sec-head">
+              <span>🎒 Monitor de Sacos</span>
+              <span style="font-size:10px; color:#64748B;">Multi-seleção &amp; capacidade</span>
+            </div>
+            <div id="bi-sacks-body" class="bi-scroll"></div>
+          </section>
         </div>
 
         <div id="bi-tutorial-overlay" class="bi-hidden"></div>
@@ -2466,6 +2874,7 @@
     craftListEl = rootEl.querySelector('#bi-craft-select');
     craftResultEl = rootEl.querySelector('#bi-craft-result');
     lostBodyEl = rootEl.querySelector('#bi-lost-body');
+    sacksBodyEl = rootEl.querySelector('#bi-sacks-body');
     tutorialOverlayEl = rootEl.querySelector('#bi-tutorial-overlay');
     tutorialBannerEl = rootEl.querySelector('#bi-tut-banner');
 
@@ -2517,24 +2926,34 @@
       renderVisibleUi();
     });
 
-    rootEl.querySelector('#bi-btn-tog-metrics').addEventListener('click', () => {
-      if (uiPrefs.showMetrics && !uiPrefs.showCraft && !uiPrefs.showLost) return;
-      uiPrefs.showMetrics = !uiPrefs.showMetrics;
+    const selectSection = (targetKey) => {
+      if (isMobileViewport()) {
+        uiPrefs.showMetrics = targetKey === 'metrics';
+        uiPrefs.showCraft = targetKey === 'craft';
+        uiPrefs.showLost = targetKey === 'lost';
+        uiPrefs.showSacks = targetKey === 'sacks';
+      } else {
+        const curMap = {
+          metrics: uiPrefs.showMetrics,
+          craft: uiPrefs.showCraft,
+          lost: uiPrefs.showLost,
+          sacks: uiPrefs.showSacks,
+        };
+        const othersActive = Object.entries(curMap).some(([k, v]) => k !== targetKey && v);
+        if (curMap[targetKey] && !othersActive) return;
+        if (targetKey === 'metrics') uiPrefs.showMetrics = !uiPrefs.showMetrics;
+        if (targetKey === 'craft') uiPrefs.showCraft = !uiPrefs.showCraft;
+        if (targetKey === 'lost') uiPrefs.showLost = !uiPrefs.showLost;
+        if (targetKey === 'sacks') uiPrefs.showSacks = !uiPrefs.showSacks;
+      }
       savePrefs(uiPrefs);
       renderVisibleUi();
-    });
-    rootEl.querySelector('#bi-btn-tog-craft').addEventListener('click', () => {
-      if (uiPrefs.showCraft && !uiPrefs.showMetrics && !uiPrefs.showLost) return;
-      uiPrefs.showCraft = !uiPrefs.showCraft;
-      savePrefs(uiPrefs);
-      renderVisibleUi();
-    });
-    rootEl.querySelector('#bi-btn-tog-lost')?.addEventListener('click', () => {
-      if (uiPrefs.showLost && !uiPrefs.showMetrics && !uiPrefs.showCraft) return;
-      uiPrefs.showLost = !uiPrefs.showLost;
-      savePrefs(uiPrefs);
-      renderVisibleUi();
-    });
+    };
+
+    rootEl.querySelector('#bi-btn-tog-metrics').addEventListener('click', () => selectSection('metrics'));
+    rootEl.querySelector('#bi-btn-tog-craft').addEventListener('click', () => selectSection('craft'));
+    rootEl.querySelector('#bi-btn-tog-lost')?.addEventListener('click', () => selectSection('lost'));
+    rootEl.querySelector('#bi-btn-tog-sacks')?.addEventListener('click', () => selectSection('sacks'));
     rootEl.querySelector('#bi-btn-tutorial')?.addEventListener('click', () => openTutorialModal(0));
     rootEl.querySelector('#bi-btn-tut-start')?.addEventListener('click', () => openTutorialModal(0));
     rootEl.querySelector('#bi-btn-tut-skip')?.addEventListener('click', () => {
@@ -2631,31 +3050,57 @@
       });
     });
 
-    // Arrastar Mini-HUD
+    // Arrastar Mini-HUD (Mouse + Toque com limite na viewport)
     if (uiPrefs.miniHudPos) {
       miniHudEl.style.left = uiPrefs.miniHudPos.left;
       miniHudEl.style.top = uiPrefs.miniHudPos.top;
       miniHudEl.style.transform = 'none';
     }
     let dragging = null;
-    miniHudEl.addEventListener('mousedown', (ev) => {
+    const startDragHud = (clientX, clientY) => {
       const r = miniHudEl.getBoundingClientRect();
-      dragging = { dx: ev.clientX - r.left, dy: ev.clientY - r.top };
+      dragging = { dx: clientX - r.left, dy: clientY - r.top, w: r.width, h: r.height };
       miniHudEl.style.transform = 'none';
-    });
-    window.addEventListener('mousemove', (ev) => {
+    };
+    const moveDragHud = (clientX, clientY) => {
       if (!dragging) return;
-      const l = `${Math.max(0, ev.clientX - dragging.dx)}px`;
-      const t = `${Math.max(0, ev.clientY - dragging.dy)}px`;
-      miniHudEl.style.left = l;
-      miniHudEl.style.top = t;
-    });
-    window.addEventListener('mouseup', () => {
+      const maxX = Math.max(0, (window.innerWidth || 360) - dragging.w);
+      const maxY = Math.max(0, (window.innerHeight || 640) - dragging.h);
+      const nx = Math.max(0, Math.min(maxX, clientX - dragging.dx));
+      const ny = Math.max(0, Math.min(maxY, clientY - dragging.dy));
+      miniHudEl.style.left = `${Math.round(nx)}px`;
+      miniHudEl.style.top = `${Math.round(ny)}px`;
+    };
+    const endDragHud = () => {
       if (!dragging) return;
       dragging = null;
       uiPrefs.miniHudPos = { left: miniHudEl.style.left, top: miniHudEl.style.top };
       savePrefs(uiPrefs);
+    };
+
+    miniHudEl.addEventListener('mousedown', (ev) => {
+      startDragHud(ev.clientX, ev.clientY);
     });
+    window.addEventListener('mousemove', (ev) => {
+      if (dragging) moveDragHud(ev.clientX, ev.clientY);
+    });
+    window.addEventListener('mouseup', endDragHud);
+
+    miniHudEl.addEventListener('touchstart', (ev) => {
+      const t = ev.touches && ev.touches[0];
+      if (!t) return;
+      ev.preventDefault();
+      startDragHud(t.clientX, t.clientY);
+    }, { passive: false });
+    window.addEventListener('touchmove', (ev) => {
+      if (!dragging) return;
+      const t = ev.touches && ev.touches[0];
+      if (!t) return;
+      ev.preventDefault();
+      moveDragHud(t.clientX, t.clientY);
+    }, { passive: false });
+    window.addEventListener('touchend', endDragHud);
+    window.addEventListener('touchcancel', endDragHud);
 
     // Carrega o catalogo ao vivo da pagina (atualiza o catalogo embutido se houver novidade)
     ensureCatalogLoaded().then((ok) => {
