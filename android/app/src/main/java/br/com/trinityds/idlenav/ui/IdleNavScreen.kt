@@ -4,13 +4,18 @@ import android.content.res.Configuration
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -45,6 +50,7 @@ import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -64,6 +70,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -71,7 +78,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -84,18 +93,24 @@ import br.com.trinityds.idlenav.R
 import br.com.trinityds.idlenav.engine.GeckoEngineManager
 import br.com.trinityds.idlenav.model.AccountConfig
 import br.com.trinityds.idlenav.model.AppUiState
+import br.com.trinityds.idlenav.model.CatalogExtension
 import br.com.trinityds.idlenav.model.LayoutMode
 import br.com.trinityds.idlenav.model.RenderQuality
+import br.com.trinityds.idlenav.update.UpdateUiState
 import org.mozilla.geckoview.GeckoView
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun IdleNavScreen(
     state: AppUiState,
+    updateState: UpdateUiState,
+    updateChannelName: String,
     geckoManager: GeckoEngineManager,
     onSelectSlot1: (String) -> Unit,
     onSelectSlot2: (String) -> Unit,
+    onApplySplitSelection: (String, String?) -> Unit,
     onToggleLayout: () -> Unit,
+    onSplitRatioChange: (Float, Boolean) -> Unit,
     onToggleIdleTotal: () -> Unit,
     onActivateTouchProtection: () -> Unit,
     onDeactivateTouchProtection: () -> Unit,
@@ -103,6 +118,8 @@ fun IdleNavScreen(
     onRenderQualityChange: (RenderQuality) -> Unit,
     onPageZoomChange: (Int) -> Unit,
     onDesktopModeChange: (Boolean) -> Unit,
+    onDoubleTapZoomChange: (Boolean) -> Unit,
+    onPinchZoomChange: (Boolean) -> Unit,
     onAutoIdleMinimizeChange: (Boolean) -> Unit,
     onAutoIdleTouchLockChange: (Boolean) -> Unit,
     onGlobalMutedChange: (Boolean) -> Unit,
@@ -115,17 +132,33 @@ fun IdleNavScreen(
     onGoHome: (String) -> Unit,
     onGoBack: (String) -> Unit,
     onNavigateSlot: (String, String) -> Unit,
+    onRefreshExtensionCatalog: () -> Unit,
+    onInstallOrUpdatePlugin: (CatalogExtension) -> Unit,
+    onTogglePlugin: (String, Boolean) -> Unit,
+    onUninstallPlugin: (String) -> Unit,
     onToggleExtension: (String, Boolean) -> Unit,
     onImportExtensionClick: () -> Unit,
     onUninstallExtension: (String) -> Unit,
     onClearExtMessage: () -> Unit,
     onSetShowBlockIdlePanel: (Boolean) -> Unit,
-    onRequestBatteryExemption: () -> Unit
+    onRequestBatteryExemption: () -> Unit,
+    onResetBatteryReminder: () -> Unit,
+    onFinishOnboarding: () -> Unit,
+    onReopenOnboarding: () -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onStartUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
+    onDismissUpdateBanner: () -> Unit
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<AccountConfig?>(null) }
     var showExtensionsSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showSplitPicker by remember { mutableStateOf(false) }
+    val openExtensionsSheet = {
+        showExtensionsSheet = true
+        onRefreshExtensionCatalog()
+    }
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     Box(
@@ -143,9 +176,24 @@ fun IdleNavScreen(
                 state = state,
                 onSelectAccount = onSelectSlot1,
                 onAddClick = { showAddDialog = true },
-                onToggleLayout = onToggleLayout,
+                onToggleLayout = {
+                    val enteringSplitWithMany = state.layoutMode == LayoutMode.SINGLE && state.accounts.size >= 3
+                    onToggleLayout()
+                    if (enteringSplitWithMany) {
+                        showSplitPicker = true
+                    }
+                },
+                onOpenSplitPicker = { showSplitPicker = true },
                 onToggleIdleTotal = onToggleIdleTotal,
                 onOpenSettings = { showSettingsSheet = true }
+            )
+
+            UpdateBanner(
+                updateState = updateState,
+                channelName = updateChannelName,
+                onStartUpdate = onStartUpdate,
+                onInstallUpdate = onInstallUpdate,
+                onDismiss = onDismissUpdateBanner
             )
 
             Box(
@@ -179,7 +227,7 @@ fun IdleNavScreen(
                                 onNavigate = { url -> onNavigateSlot(acc1.id, url) },
                                 onToggleStarted = { onToggleAccountStarted(acc1.id) },
                                 onRemove = if (state.accounts.size > 1) ({ onRemoveAccount(acc1.id) }) else null,
-                                onOpenExtensions = { showExtensionsSheet = true },
+                                onOpenExtensions = openExtensionsSheet,
                                 onOpenSettings = { showSettingsSheet = true },
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -191,11 +239,11 @@ fun IdleNavScreen(
                     val acc2 = state.accounts.firstOrNull { it.id == state.slot2AccountId && it.id != acc1?.id }
                         ?: state.accounts.firstOrNull { it.id != acc1?.id }
 
-                    if (isLandscape) {
-                        Row(
-                            modifier = Modifier.fillMaxSize(),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
+                    FreeSplitViewport(
+                        isLandscape = isLandscape,
+                        splitRatio = state.splitRatio,
+                        onSplitRatioChange = onSplitRatioChange,
+                        slot1Content = { mod ->
                             if (acc1 != null) {
                                 key("s1_${acc1.id}") {
                                     AccountSlotPane(
@@ -213,14 +261,14 @@ fun IdleNavScreen(
                                         onNavigate = { url -> onNavigateSlot(acc1.id, url) },
                                         onToggleStarted = { onToggleAccountStarted(acc1.id) },
                                         onRemove = if (state.accounts.size > 1) ({ onRemoveAccount(acc1.id) }) else null,
-                                        onOpenExtensions = { showExtensionsSheet = true },
+                                        onOpenExtensions = openExtensionsSheet,
                                         onOpenSettings = { showSettingsSheet = true },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight()
+                                        modifier = mod
                                     )
                                 }
                             }
+                        },
+                        slot2Content = { mod ->
                             if (acc2 != null) {
                                 key("s2_${acc2.id}") {
                                     AccountSlotPane(
@@ -238,77 +286,19 @@ fun IdleNavScreen(
                                         onNavigate = { url -> onNavigateSlot(acc2.id, url) },
                                         onToggleStarted = { onToggleAccountStarted(acc2.id) },
                                         onRemove = if (state.accounts.size > 1) ({ onRemoveAccount(acc2.id) }) else null,
-                                        onOpenExtensions = { showExtensionsSheet = true },
+                                        onOpenExtensions = openExtensionsSheet,
                                         onOpenSettings = { showSettingsSheet = true },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight()
+                                        modifier = mod
                                     )
                                 }
                             }
                         }
-                    } else {
-                        Column(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            if (acc1 != null) {
-                                key("s1_${acc1.id}") {
-                                    AccountSlotPane(
-                                        slotLabel = "Tela 1",
-                                        account = acc1,
-                                        allAccounts = state.accounts,
-                                        currentUrl = state.runtimeStates[acc1.id]?.currentUrl?.takeIf { it.isNotBlank() }
-                                            ?: acc1.url,
-                                        geckoManager = geckoManager,
-                                        onSelectAccount = onSelectSlot1,
-                                        onEditProfile = { editingAccount = acc1 },
-                                        onGoHome = { onGoHome(acc1.id) },
-                                        onGoBack = { onGoBack(acc1.id) },
-                                        onReload = { onReloadAccount(acc1.id) },
-                                        onNavigate = { url -> onNavigateSlot(acc1.id, url) },
-                                        onToggleStarted = { onToggleAccountStarted(acc1.id) },
-                                        onRemove = if (state.accounts.size > 1) ({ onRemoveAccount(acc1.id) }) else null,
-                                        onOpenExtensions = { showExtensionsSheet = true },
-                                        onOpenSettings = { showSettingsSheet = true },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxWidth()
-                                    )
-                                }
-                            }
-                            if (acc2 != null) {
-                                key("s2_${acc2.id}") {
-                                    AccountSlotPane(
-                                        slotLabel = "Tela 2",
-                                        account = acc2,
-                                        allAccounts = state.accounts,
-                                        currentUrl = state.runtimeStates[acc2.id]?.currentUrl?.takeIf { it.isNotBlank() }
-                                            ?: acc2.url,
-                                        geckoManager = geckoManager,
-                                        onSelectAccount = onSelectSlot2,
-                                        onEditProfile = { editingAccount = acc2 },
-                                        onGoHome = { onGoHome(acc2.id) },
-                                        onGoBack = { onGoBack(acc2.id) },
-                                        onReload = { onReloadAccount(acc2.id) },
-                                        onNavigate = { url -> onNavigateSlot(acc2.id, url) },
-                                        onToggleStarted = { onToggleAccountStarted(acc2.id) },
-                                        onRemove = if (state.accounts.size > 1) ({ onRemoveAccount(acc2.id) }) else null,
-                                        onOpenExtensions = { showExtensionsSheet = true },
-                                        onOpenSettings = { showSettingsSheet = true },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxWidth()
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    )
                 }
             }
         }
 
-        if (state.showFloatingTouchButton && !state.touchProtection.active) {
+        if (state.showFloatingTouchButton && !state.touchProtection.active && state.onboardingCompleted) {
             FloatingTouchLockButton(onActivate = onActivateTouchProtection)
         }
 
@@ -321,6 +311,24 @@ fun IdleNavScreen(
                 onUnlock = onDeactivateTouchProtection
             )
         }
+
+        if (!state.onboardingCompleted) {
+            OnboardingOverlay(
+                batteryExemptionGranted = state.batteryExemptionGranted,
+                onRequestBatteryExemption = onRequestBatteryExemption,
+                onFinish = onFinishOnboarding
+            )
+        }
+    }
+
+    if (showSplitPicker) {
+        SplitPickerSheet(
+            accounts = state.accounts,
+            initialSlot1Id = state.slot1AccountId,
+            initialSlot2Id = state.slot2AccountId,
+            onDismiss = { showSplitPicker = false },
+            onApply = onApplySplitSelection
+        )
     }
 
     if (showAddDialog) {
@@ -354,32 +362,44 @@ fun IdleNavScreen(
     if (showSettingsSheet) {
         SettingsSheet(
             state = state,
+            updateState = updateState,
+            updateChannelName = updateChannelName,
             onDismiss = { showSettingsSheet = false },
             onRenderQualityChange = onRenderQualityChange,
             onPageZoomChange = onPageZoomChange,
             onDesktopModeChange = onDesktopModeChange,
+            onDoubleTapZoomChange = onDoubleTapZoomChange,
+            onPinchZoomChange = onPinchZoomChange,
             onAutoIdleMinimizeChange = onAutoIdleMinimizeChange,
             onAutoIdleTouchLockChange = onAutoIdleTouchLockChange,
             onGlobalMutedChange = onGlobalMutedChange,
             onShowFloatingTouchButtonChange = onShowFloatingTouchButtonChange,
             onTouchDimPercentChange = onTouchDimPercentChange,
             onActivateTouchProtection = onActivateTouchProtection,
-            onOpenExtensions = { showExtensionsSheet = true },
-            onRequestBatteryExemption = onRequestBatteryExemption
+            onOpenExtensions = openExtensionsSheet,
+            onRequestBatteryExemption = onRequestBatteryExemption,
+            onResetBatteryReminder = onResetBatteryReminder,
+            onCheckForUpdates = onCheckForUpdates,
+            onReopenOnboarding = onReopenOnboarding
         )
     }
 
     if (showExtensionsSheet) {
         ExtensionsSheet(
-            extensions = state.extensions,
-            statusMessage = state.extensionStatusMessage,
+            catalogState = state.extensionCatalog,
+            legacyExtensions = state.extensions,
+            legacyStatusMessage = state.extensionStatusMessage,
             onDismiss = {
                 onClearExtMessage()
                 showExtensionsSheet = false
             },
-            onToggleExtension = onToggleExtension,
+            onRefreshCatalog = onRefreshExtensionCatalog,
+            onInstallOrUpdatePlugin = onInstallOrUpdatePlugin,
+            onTogglePlugin = onTogglePlugin,
+            onUninstallPlugin = onUninstallPlugin,
+            onToggleLegacyExtension = onToggleExtension,
             onImportClick = onImportExtensionClick,
-            onUninstallExtension = onUninstallExtension
+            onUninstallLegacyExtension = onUninstallExtension
         )
     }
 
@@ -417,12 +437,118 @@ fun IdleNavScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FreeSplitViewport(
+    isLandscape: Boolean,
+    splitRatio: Float,
+    onSplitRatioChange: (Float, Boolean) -> Unit,
+    slot1Content: @Composable (Modifier) -> Unit,
+    slot2Content: @Composable (Modifier) -> Unit
+) {
+    val handleSize = 18.dp
+    val density = LocalDensity.current
+    var liveRatio by remember(splitRatio) { mutableFloatStateOf(splitRatio) }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val totalPx = with(density) {
+            if (isLandscape) (maxWidth - handleSize).toPx() else (maxHeight - handleSize).toPx()
+        }.coerceAtLeast(1f)
+
+        val w1 = liveRatio.coerceIn(0.15f, 0.85f)
+        val w2 = (1f - w1).coerceIn(0.15f, 0.85f)
+
+        if (isLandscape) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                slot1Content(Modifier.weight(w1).fillMaxHeight())
+                Box(
+                    modifier = Modifier
+                        .width(handleSize)
+                        .fillMaxHeight()
+                        .background(Color(0xFF0E1428))
+                        .pointerInput(totalPx) {
+                            detectDragGestures(
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    liveRatio = ((liveRatio * totalPx + dragAmount.x) / totalPx).coerceIn(0.15f, 0.85f)
+                                    onSplitRatioChange(liveRatio, false)
+                                },
+                                onDragEnd = { onSplitRatioChange(liveRatio, true) },
+                                onDragCancel = { onSplitRatioChange(liveRatio, true) }
+                            )
+                        }
+                        .combinedClickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                            onDoubleClick = {
+                                liveRatio = 0.5f
+                                onSplitRatioChange(0.5f, true)
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(4.dp)
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color(0xFF22D3EE))
+                    )
+                }
+                slot2Content(Modifier.weight(w2).fillMaxHeight())
+            }
+        } else {
+            Column(modifier = Modifier.fillMaxSize()) {
+                slot1Content(Modifier.weight(w1).fillMaxWidth())
+                Box(
+                    modifier = Modifier
+                        .height(handleSize)
+                        .fillMaxWidth()
+                        .background(Color(0xFF0E1428))
+                        .pointerInput(totalPx) {
+                            detectDragGestures(
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    liveRatio = ((liveRatio * totalPx + dragAmount.y) / totalPx).coerceIn(0.15f, 0.85f)
+                                    onSplitRatioChange(liveRatio, false)
+                                },
+                                onDragEnd = { onSplitRatioChange(liveRatio, true) },
+                                onDragCancel = { onSplitRatioChange(liveRatio, true) }
+                            )
+                        }
+                        .combinedClickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                            onDoubleClick = {
+                                liveRatio = 0.5f
+                                onSplitRatioChange(0.5f, true)
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(48.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color(0xFF22D3EE))
+                    )
+                }
+                slot2Content(Modifier.weight(w2).fillMaxWidth())
+            }
+        }
+    }
+}
+
 @Composable
 private fun TopControlBar(
     state: AppUiState,
     onSelectAccount: (String) -> Unit,
     onAddClick: () -> Unit,
     onToggleLayout: () -> Unit,
+    onOpenSplitPicker: () -> Unit,
     onToggleIdleTotal: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -432,19 +558,21 @@ private fun TopControlBar(
             .background(Color(0xFF0E1428))
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(
             modifier = Modifier
                 .weight(1f)
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             for (acc in state.accounts) {
                 val runtime = state.runtimeStates[acc.id]
-                val isRendering = acc.id == state.slot1AccountId ||
-                    (state.layoutMode == LayoutMode.SPLIT && acc.id == state.slot2AccountId)
+                val isSlot1 = acc.id == state.slot1AccountId
+                val isSlot2 = state.layoutMode == LayoutMode.SPLIT && acc.id == state.slot2AccountId
+                val isRendering = isSlot1 || isSlot2
+
                 val chipBg = if (isRendering) Color(0xFF6D5EFC) else Color(0xFF192242)
                 val dotColor = when {
                     !acc.started -> Color(0xFF64748B)
@@ -465,7 +593,7 @@ private fun TopControlBar(
                             RoundedCornerShape(20.dp)
                         )
                         .clickable { onSelectAccount(acc.id) }
-                        .padding(horizontal = 14.dp)
+                        .padding(horizontal = 12.dp)
                 ) {
                     Box(
                         modifier = Modifier
@@ -473,7 +601,20 @@ private fun TopControlBar(
                             .clip(CircleShape)
                             .background(dotColor)
                     )
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(5.dp))
+                    if (isSlot1 || isSlot2) {
+                        Text(
+                            text = if (isSlot1) "T1" else "T2",
+                            color = Color(0xFF22D3EE),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color(0x550B1020))
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
                     Text(
                         text = acc.name,
                         color = Color.White,
@@ -498,7 +639,7 @@ private fun TopControlBar(
             }
         }
 
-        // Layout 1T / 2T toggle (min 40dp touch target)
+        // Layout 1T / 2T toggle
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -507,7 +648,7 @@ private fun TopControlBar(
                 .background(if (state.layoutMode == LayoutMode.SPLIT) Color(0xFF6D5EFC) else Color(0xFF192242))
                 .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp))
                 .clickable(onClick = onToggleLayout)
-                .padding(horizontal = 10.dp)
+                .padding(horizontal = 9.dp)
         ) {
             Icon(Icons.Default.GridView, contentDescription = "Telas", tint = Color.White, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
@@ -519,6 +660,20 @@ private fun TopControlBar(
             )
         }
 
+        // Quick 2-screen selector chip when 2T is active
+        if (state.layoutMode == LayoutMode.SPLIT && state.accounts.size >= 2) {
+            IconButton(
+                onClick = onOpenSplitPicker,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF192242))
+                    .border(1.dp, Color(0xFF22D3EE), RoundedCornerShape(10.dp))
+            ) {
+                Icon(Icons.Default.SwapHoriz, contentDescription = "Escolher 2 Telas", tint = Color(0xFF22D3EE), modifier = Modifier.size(20.dp))
+            }
+        }
+
         // Idle Total button
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -528,7 +683,7 @@ private fun TopControlBar(
                 .background(if (state.globalIdleTotal) Color(0xFFDC2626) else Color(0xFF192242))
                 .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp))
                 .clickable(onClick = onToggleIdleTotal)
-                .padding(horizontal = 10.dp)
+                .padding(horizontal = 9.dp)
         ) {
             Icon(Icons.Default.VisibilityOff, contentDescription = "Idle Total", tint = Color.White, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
@@ -540,15 +695,15 @@ private fun TopControlBar(
             )
         }
 
-        // Settings button (44dp)
+        // Settings button (42dp)
         IconButton(
             onClick = onOpenSettings,
             modifier = Modifier
-                .size(42.dp)
+                .size(40.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(Color(0xFF192242))
         ) {
-            Icon(Icons.Default.Settings, contentDescription = "Configurações", tint = Color(0xFF22D3EE), modifier = Modifier.size(22.dp))
+            Icon(Icons.Default.Settings, contentDescription = "Configurações", tint = Color(0xFF22D3EE), modifier = Modifier.size(21.dp))
         }
     }
 }
@@ -591,7 +746,10 @@ private fun IdleTotalCurtain(
             Spacer(Modifier.height(20.dp))
             Button(
                 onClick = onRestoreVideo,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6D5EFC)),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF6D5EFC),
+                    contentColor = Color.White
+                ),
                 modifier = Modifier.height(48.dp)
             ) {
                 Text("Reativar Vídeo Agora", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
@@ -626,7 +784,6 @@ private fun AccountSlotPane(
     val session = if (account.started && account.url.isNotBlank()) geckoManager.getSession(account.id) else null
 
     Column(modifier = modifier.border(1.dp, Color(0xFF1F2947))) {
-        // Touch-friendly 46dp slot navigation bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -683,7 +840,6 @@ private fun AccountSlotPane(
                 }
             }
 
-            // Address bar
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -780,10 +936,13 @@ private fun AccountSlotPane(
                     Spacer(Modifier.height(12.dp))
                     Button(
                         onClick = onToggleStarted,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6D5EFC)),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF6D5EFC),
+                            contentColor = Color.White
+                        ),
                         modifier = Modifier.height(46.dp)
                     ) {
-                        Text("Ligar ${account.name}", fontWeight = FontWeight.Bold)
+                        Text("Ligar ${account.name}", fontWeight = FontWeight.Bold, color = Color.White)
                     }
                 }
             }
@@ -814,8 +973,11 @@ private fun AccountSlotPane(
                         editingUrl = false
                         onNavigate(urlInput)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6D5EFC))
-                ) { Text("Ir") }
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF6D5EFC),
+                        contentColor = Color.White
+                    )
+                ) { Text("Ir", color = Color.White) }
             },
             dismissButton = {
                 TextButton(onClick = { editingUrl = false }) { Text("Cancelar") }
@@ -1016,9 +1178,12 @@ private fun ProfileFormDialog(
         confirmButton = {
             Button(
                 onClick = { onConfirm(name, url) },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6D5EFC))
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF6D5EFC),
+                    contentColor = Color.White
+                )
             ) {
-                Text(confirmLabel)
+                Text(confirmLabel, color = Color.White)
             }
         },
         dismissButton = {

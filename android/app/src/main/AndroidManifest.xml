@@ -38,5 +38,10 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Continuous background execution for multi-account browser sessions with video rendering paused." />
         </service>
+
+        <receiver
+            android:name=".service.BatteryReminderDismissReceiver"
+            android:enabled="true"
+            android:exported="false" />
     </application>
 </manifest>

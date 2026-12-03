@@ -17,20 +17,24 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,18 +43,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import br.com.trinityds.idlenav.BuildConfig
 import br.com.trinityds.idlenav.model.AppUiState
 import br.com.trinityds.idlenav.model.RenderQuality
+import br.com.trinityds.idlenav.update.UpdateUiState
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsSheet(
     state: AppUiState,
+    updateState: UpdateUiState,
+    updateChannelName: String,
     onDismiss: () -> Unit,
     onRenderQualityChange: (RenderQuality) -> Unit,
     onPageZoomChange: (Int) -> Unit,
     onDesktopModeChange: (Boolean) -> Unit,
+    onDoubleTapZoomChange: (Boolean) -> Unit,
+    onPinchZoomChange: (Boolean) -> Unit,
     onAutoIdleMinimizeChange: (Boolean) -> Unit,
     onAutoIdleTouchLockChange: (Boolean) -> Unit,
     onGlobalMutedChange: (Boolean) -> Unit,
@@ -58,7 +68,10 @@ fun SettingsSheet(
     onTouchDimPercentChange: (Int) -> Unit,
     onActivateTouchProtection: () -> Unit,
     onOpenExtensions: () -> Unit,
-    onRequestBatteryExemption: () -> Unit
+    onRequestBatteryExemption: () -> Unit,
+    onResetBatteryReminder: () -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onReopenOnboarding: () -> Unit
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -84,14 +97,14 @@ fun SettingsSheet(
                         color = Color.White
                     )
                     Text(
-                        text = "Desempenho WebGL, economia de bateria e extras",
+                        text = "Zoom, desempenho WebGL, bateria e atualizações",
                         fontSize = 12.sp,
                         color = Color(0xFF94A3B8)
                     )
                 }
             }
 
-            // 1. Zoom da Interface / Página (50% - 150%) + Modo Desktop
+            // 1. Zoom da Interface / Página (50% - 150%) + Toques & Modo Desktop
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -118,7 +131,7 @@ fun SettingsSheet(
                     )
                 }
                 Text(
-                    text = "Diminua (60%–85%) para encolher HUDs grandes ou use pinça na tela",
+                    text = "Diminua (60%–85%) para encolher a HUD mantendo a extensão legível",
                     fontSize = 12.sp,
                     color = Color(0xFF94A3B8)
                 )
@@ -158,6 +171,24 @@ fun SettingsSheet(
                         inactiveTrackColor = Color(0xFF0F1528)
                     )
                 )
+                HorizontalDivider(color = Color(0xFF253052))
+                Spacer(Modifier.height(8.dp))
+                SettingToggleRow(
+                    title = "Zoom por toque duplo",
+                    subtitle = "Desative para evitar zoom acidental ao tocar rápido no jogo",
+                    checked = state.doubleTapZoomEnabled,
+                    onCheckedChange = onDoubleTapZoomChange
+                )
+                Spacer(Modifier.height(8.dp))
+                HorizontalDivider(color = Color(0xFF253052))
+                Spacer(Modifier.height(8.dp))
+                SettingToggleRow(
+                    title = "Zoom por pinça (2 dedos)",
+                    subtitle = "Permite aproximar/afastar manualmente com dois dedos",
+                    checked = state.pinchZoomEnabled,
+                    onCheckedChange = onPinchZoomChange
+                )
+                Spacer(Modifier.height(8.dp))
                 HorizontalDivider(color = Color(0xFF253052))
                 Spacer(Modifier.height(8.dp))
                 SettingToggleRow(
@@ -214,7 +245,7 @@ fun SettingsSheet(
                 }
             }
 
-            // 2. Switches de Otimização
+            // 3. Switches de Otimização
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -252,7 +283,7 @@ fun SettingsSheet(
                 )
             }
 
-            // 3. Proteção de Toque rápida + brilho
+            // 4. Proteção de Toque rápida + brilho
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -303,7 +334,7 @@ fun SettingsSheet(
                 }
             }
 
-            // 4. Bateria & Extensões
+            // 5. Bateria & Extensões
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -328,13 +359,14 @@ fun SettingsSheet(
                     )
                 }
 
+                val updatesCount = state.extensionCatalog.updatesAvailableCount
                 Button(
                     onClick = {
                         onDismiss()
                         onOpenExtensions()
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF1E293B),
+                        containerColor = if (updatesCount > 0) Color(0xFF155E75) else Color(0xFF1E293B),
                         contentColor = Color.White
                     ),
                     modifier = Modifier
@@ -343,12 +375,65 @@ fun SettingsSheet(
                 ) {
                     Icon(Icons.Default.Extension, contentDescription = null, tint = Color(0xFF22D3EE))
                     Spacer(Modifier.width(6.dp))
-                    Text("Extensões", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text(
+                        text = if (updatesCount > 0) "Extensões ($updatesCount)" else "Extensões",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+            }
+
+            if (state.batteryReminderDismissed && !state.batteryExemptionGranted) {
+                TextButton(
+                    onClick = onResetBatteryReminder,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                ) {
+                    Text("Reativar notificação de lembrete de bateria", color = Color(0xFF22D3EE), fontSize = 12.sp)
+                }
+            }
+
+            // 6. Atualizações & Tutorial Inicial
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onCheckForUpdates()
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp)
+                ) {
+                    Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = Color(0xFF22D3EE))
+                    Spacer(Modifier.width(6.dp))
+                    val label = when (updateState) {
+                        is UpdateUiState.Checking -> "Buscando..."
+                        is UpdateUiState.UpToDate -> "Atualizado"
+                        else -> "Atualizações"
+                    }
+                    Text(label, fontSize = 12.sp, color = Color.White)
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onReopenOnboarding()
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.HelpOutline, contentDescription = null, tint = Color(0xFFA78BFA))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Rever Tutorial", fontSize = 12.sp, color = Color.White)
                 }
             }
 
             Text(
-                text = "IdleNav v1.0.1 • Trinity Mídia Digital e Tecnologia LTDA - ME",
+                text = "IdleNav v${BuildConfig.VERSION_NAME} ($updateChannelName) • Trinity Mídia Digital e Tecnologia LTDA - ME",
                 fontSize = 11.sp,
                 color = Color(0xFF64748B),
                 modifier = Modifier.align(Alignment.CenterHorizontally)

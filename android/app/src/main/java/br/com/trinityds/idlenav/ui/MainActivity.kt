@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import br.com.trinityds.idlenav.service.NotificationHelper
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
@@ -40,11 +41,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         requestNotificationPermissionIfNeeded()
+        handleIntentAccountFocus(intent)
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
+            val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
-            // Bypass sleep timer + apply 1%..100% hardware screen dimming while Touch Protection is active
             LaunchedEffect(state.touchProtection.active, state.touchProtection.dimPercent) {
                 applyTouchProtectionWindowState(
                     active = state.touchProtection.active,
@@ -62,10 +64,14 @@ class MainActivity : ComponentActivity() {
             ) {
                 IdleNavScreen(
                     state = state,
+                    updateState = updateState,
+                    updateChannelName = viewModel.appUpdater.channelName,
                     geckoManager = viewModel.geckoManager,
                     onSelectSlot1 = viewModel::selectAccountForSlot1,
                     onSelectSlot2 = viewModel::selectAccountForSlot2,
+                    onApplySplitSelection = viewModel::applySplitSelection,
                     onToggleLayout = viewModel::toggleLayoutMode,
+                    onSplitRatioChange = viewModel::setSplitRatio,
                     onToggleIdleTotal = viewModel::toggleGlobalIdleTotal,
                     onActivateTouchProtection = viewModel::activateTouchProtection,
                     onDeactivateTouchProtection = viewModel::deactivateTouchProtection,
@@ -73,6 +79,8 @@ class MainActivity : ComponentActivity() {
                     onRenderQualityChange = viewModel::setRenderQuality,
                     onPageZoomChange = viewModel::setPageZoomPct,
                     onDesktopModeChange = viewModel::setDesktopMode,
+                    onDoubleTapZoomChange = viewModel::setDoubleTapZoomEnabled,
+                    onPinchZoomChange = viewModel::setPinchZoomEnabled,
                     onAutoIdleMinimizeChange = viewModel::setAutoIdleOnMinimize,
                     onAutoIdleTouchLockChange = viewModel::setAutoIdleOnTouchLock,
                     onGlobalMutedChange = viewModel::setGlobalMuted,
@@ -85,6 +93,10 @@ class MainActivity : ComponentActivity() {
                     onGoHome = viewModel::goHome,
                     onGoBack = viewModel::goBack,
                     onNavigateSlot = viewModel::navigateSlot,
+                    onRefreshExtensionCatalog = { viewModel.refreshExtensionCatalog(silent = false) },
+                    onInstallOrUpdatePlugin = viewModel::installOrUpdatePlugin,
+                    onTogglePlugin = viewModel::togglePlugin,
+                    onUninstallPlugin = viewModel::uninstallPlugin,
                     onToggleExtension = viewModel::toggleExtension,
                     onImportExtensionClick = {
                         pickExtensionLauncher.launch(arrayOf("application/zip", "application/x-xpinstall", "*/*"))
@@ -92,9 +104,29 @@ class MainActivity : ComponentActivity() {
                     onUninstallExtension = viewModel::uninstallExtension,
                     onClearExtMessage = viewModel::clearExtensionMessage,
                     onSetShowBlockIdlePanel = viewModel::setShowBlockIdlePanel,
-                    onRequestBatteryExemption = ::requestIgnoreBatteryOptimizations
+                    onRequestBatteryExemption = ::requestIgnoreBatteryOptimizations,
+                    onResetBatteryReminder = viewModel::resetBatteryReminder,
+                    onFinishOnboarding = viewModel::completeOnboarding,
+                    onReopenOnboarding = viewModel::reopenOnboarding,
+                    onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
+                    onStartUpdate = { viewModel.startUpdate(this@MainActivity) },
+                    onInstallUpdate = { viewModel.installDownloadedUpdate(this@MainActivity) },
+                    onDismissUpdateBanner = viewModel::dismissUpdateBanner
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntentAccountFocus(intent)
+    }
+
+    private fun handleIntentAccountFocus(intent: Intent?) {
+        val focusAccId = intent?.getStringExtra(NotificationHelper.EXTRA_FOCUS_ACCOUNT_ID)
+        if (!focusAccId.isNullOrBlank()) {
+            viewModel.selectAccountForSlot1(focusAccId)
         }
     }
 
@@ -104,7 +136,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
-        // App minimized or screen locked -> cut 100% video rendering immediately while keeping JS/farm active!
+        viewModel.maybeNotifyBatteryWhenBackgrounded()
         viewModel.onAppBackgroundStateChanged(true)
         super.onPause()
     }
@@ -113,7 +145,6 @@ class MainActivity : ComponentActivity() {
         val lp = window.attributes
         if (active) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            // dimPercent 1 -> subtle dimming (0.90f brightness); dimPercent 100 -> minimum hardware brightness (0.01f)
             val hardwareBrightness = (1.0f - (dimPercent / 100f)).coerceIn(0.01f, 0.95f)
             lp.screenBrightness = hardwareBrightness
         } else {
@@ -137,8 +168,6 @@ class MainActivity : ComponentActivity() {
 
     private fun requestIgnoreBatteryOptimizations() {
         try {
-            // Opens Android's official App Info / Battery settings screen so the user has full autonomy
-            // to switch between "Unrestricted" and "Optimized" without requiring restricted Play Store permissions.
             val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                 data = Uri.parse("package:$packageName")
             }

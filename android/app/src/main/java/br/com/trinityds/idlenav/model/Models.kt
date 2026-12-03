@@ -42,6 +42,68 @@ data class ExtensionItem(
     val description: String = ""
 )
 
+data class CatalogExtension(
+    val id: String,
+    val name: String,
+    val version: String,
+    val game: String = "Geral",
+    val author: String = "",
+    val description: String = "",
+    val matches: List<String> = emptyList(),
+    val runAt: String = "document_start",
+    val world: String = "MAIN",
+    val scripts: List<String> = emptyList()
+)
+
+data class InstalledPlugin(
+    val id: String,
+    val name: String,
+    val version: String,
+    val game: String = "Geral",
+    val author: String = "",
+    val description: String = "",
+    val matches: List<String> = emptyList(),
+    val runAt: String = "document_start",
+    val world: String = "MAIN",
+    val enabled: Boolean = true,
+    val scriptFiles: List<String> = emptyList(),
+    val installedAt: Long = 0L
+)
+
+data class ExtensionCatalogState(
+    val loading: Boolean = false,
+    val busyExtensionId: String? = null,
+    val catalog: List<CatalogExtension> = emptyList(),
+    val installed: List<InstalledPlugin> = emptyList(),
+    val lastError: String? = null,
+    val statusMessage: String? = null
+) {
+    fun availableUpdateFor(pluginId: String): CatalogExtension? {
+        val local = installed.firstOrNull { it.id == pluginId } ?: return null
+        val remote = catalog.firstOrNull { it.id == pluginId } ?: return null
+        return if (compareVersions(remote.version, local.version) > 0) remote else null
+    }
+
+    val updatesAvailableCount: Int
+        get() = installed.count { availableUpdateFor(it.id) != null }
+
+    companion object {
+        fun compareVersions(a: String, b: String): Int {
+            val pa = a.trim().removePrefix("v").split(".", "-", "+")
+                .mapNotNull { part -> part.takeWhile { it.isDigit() }.toIntOrNull() }
+            val pb = b.trim().removePrefix("v").split(".", "-", "+")
+                .mapNotNull { part -> part.takeWhile { it.isDigit() }.toIntOrNull() }
+            val len = maxOf(pa.size, pb.size)
+            for (i in 0 until len) {
+                val va = pa.getOrElse(i) { 0 }
+                val vb = pb.getOrElse(i) { 0 }
+                if (va != vb) return va.compareTo(vb)
+            }
+            return 0
+        }
+    }
+}
+
 data class TouchProtectionState(
     val active: Boolean = false,
     val dimPercent: Int = 92
@@ -59,12 +121,18 @@ data class AppUiState(
     val renderQuality: RenderQuality = RenderQuality.NATIVE,
     val pageZoomPct: Int = 100,
     val desktopMode: Boolean = false,
+    val doubleTapZoomEnabled: Boolean = false,
+    val pinchZoomEnabled: Boolean = false,
+    val splitRatio: Float = 0.5f,
+    val onboardingCompleted: Boolean = false,
+    val batteryReminderDismissed: Boolean = false,
     val autoIdleOnMinimize: Boolean = true,
     val autoIdleOnTouchLock: Boolean = true,
     val globalMuted: Boolean = false,
     val showFloatingTouchButton: Boolean = true,
     val extensions: List<ExtensionItem> = emptyList(),
     val extensionStatusMessage: String? = null,
+    val extensionCatalog: ExtensionCatalogState = ExtensionCatalogState(),
     val batteryExemptionGranted: Boolean = false,
     val showBlockIdlePanel: Boolean = false
 ) {

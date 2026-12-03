@@ -1,5 +1,6 @@
 package br.com.trinityds.idlenav.ui
 
+import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.net.Uri
@@ -10,12 +11,17 @@ import br.com.trinityds.idlenav.IdleNavApplication
 import br.com.trinityds.idlenav.data.ConfigRepository
 import br.com.trinityds.idlenav.data.PersistedConfig
 import br.com.trinityds.idlenav.engine.GeckoEngineManager
+import br.com.trinityds.idlenav.extensions.ExtensionCatalogManager
 import br.com.trinityds.idlenav.model.AccountConfig
 import br.com.trinityds.idlenav.model.AppUiState
+import br.com.trinityds.idlenav.model.CatalogExtension
 import br.com.trinityds.idlenav.model.LayoutMode
 import br.com.trinityds.idlenav.model.RenderQuality
 import br.com.trinityds.idlenav.model.TouchProtectionState
 import br.com.trinityds.idlenav.service.IdleForegroundService
+import br.com.trinityds.idlenav.service.NotificationHelper
+import br.com.trinityds.idlenav.update.PlatformAppUpdater
+import br.com.trinityds.idlenav.update.UpdateUiState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,19 +33,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as IdleNavApplication
     private val repo = app.configRepository
     val geckoManager: GeckoEngineManager = app.geckoManager
+    private val extensionCatalogManager: ExtensionCatalogManager = app.extensionCatalogManager
+    val appUpdater = PlatformAppUpdater(app)
 
     private val _uiState = MutableStateFlow(AppUiState())
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
+    val updateState: StateFlow<UpdateUiState> = appUpdater.state
 
     init {
         val loaded = repo.load()
+        geckoManager.setPluginPayloadsProvider {
+            extensionCatalogManager.loadActivePluginPayloads()
+        }
         geckoManager.initialize(
-            blockIdleEnabled = loaded.blockIdleExtEnabled,
             quality = loaded.renderQuality,
             zoomPct = loaded.pageZoomPct,
             desktopMode = loaded.desktopMode,
+            doubleTapZoom = loaded.doubleTapZoomEnabled,
+            pinchZoom = loaded.pinchZoomEnabled,
             muted = loaded.globalMuted
         )
+
+        geckoManager.onProcessRecovered = { accId, accName ->
+            NotificationHelper.notifyProcessRecovered(app, accId, accName)
+        }
 
         _uiState.value = AppUiState(
             accounts = loaded.accounts,
@@ -50,10 +67,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             renderQuality = loaded.renderQuality,
             pageZoomPct = loaded.pageZoomPct,
             desktopMode = loaded.desktopMode,
+            doubleTapZoomEnabled = loaded.doubleTapZoomEnabled,
+            pinchZoomEnabled = loaded.pinchZoomEnabled,
+            splitRatio = loaded.splitRatio,
+            onboardingCompleted = loaded.onboardingCompleted,
+            batteryReminderDismissed = loaded.batteryReminderDismissed,
             autoIdleOnMinimize = loaded.autoIdleOnMinimize,
             autoIdleOnTouchLock = loaded.autoIdleOnTouchLock,
             globalMuted = loaded.globalMuted,
             showFloatingTouchButton = loaded.showFloatingTouchButton,
+            extensionCatalog = extensionCatalogManager.state.value,
             batteryExemptionGranted = checkBatteryExemption()
         )
 
@@ -72,8 +95,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(extensionStatusMessage = msg) }
             }
         }
+        viewModelScope.launch {
+            extensionCatalogManager.state.collectLatest { catalogState ->
+                _uiState.update { it.copy(extensionCatalog = catalogState) }
+            }
+        }
 
         syncEngineAndService()
+        appUpdater.checkForUpdates(manual = false)
+        extensionCatalogManager.refreshCatalog(silent = true)
+    }
+
+    override fun onCleared() {
+        appUpdater.release()
+        super.onCleared()
     }
 
     private fun resolveSlot2(
@@ -89,11 +124,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun persist() {
         val s = _uiState.value
-        val blockIdleEnabled = s.extensions
-            .firstOrNull { it.id == GeckoEngineManager.BLOCKIDLE_EXT_ID }
-            ?.enabled
-            ?: false
-
         repo.save(
             PersistedConfig(
                 accounts = s.accounts,
@@ -101,10 +131,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 slot1AccountId = s.slot1AccountId,
                 slot2AccountId = s.slot2AccountId,
                 touchDimPercent = s.touchProtection.dimPercent,
-                blockIdleExtEnabled = blockIdleEnabled,
                 renderQuality = s.renderQuality,
                 pageZoomPct = s.pageZoomPct,
                 desktopMode = s.desktopMode,
+                doubleTapZoomEnabled = s.doubleTapZoomEnabled,
+                pinchZoomEnabled = s.pinchZoomEnabled,
+                splitRatio = s.splitRatio,
+                onboardingCompleted = s.onboardingCompleted,
+                batteryReminderDismissed = s.batteryReminderDismissed,
                 autoIdleOnMinimize = s.autoIdleOnMinimize,
                 autoIdleOnTouchLock = s.autoIdleOnTouchLock,
                 globalMuted = s.globalMuted,
@@ -128,6 +162,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             renderQuality = s.renderQuality,
             pageZoomPct = s.pageZoomPct,
             desktopMode = s.desktopMode,
+            doubleTapZoomEnabled = s.doubleTapZoomEnabled,
+            pinchZoomEnabled = s.pinchZoomEnabled,
             globalMuted = s.globalMuted
         )
 
@@ -173,6 +209,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         syncEngineAndService()
     }
 
+    fun applySplitSelection(slot1Id: String, slot2Id: String?) {
+        _uiState.update { s ->
+            val resolvedSlot2 = if (slot2Id != null && slot2Id != slot1Id) slot2Id else resolveSlot2(s.accounts, slot1Id, null)
+            val updatedAccounts = s.accounts.map { acc ->
+                if ((acc.id == slot1Id || acc.id == resolvedSlot2) && !acc.started) acc.copy(started = true) else acc
+            }
+            s.copy(
+                accounts = updatedAccounts,
+                slot1AccountId = slot1Id,
+                slot2AccountId = resolvedSlot2,
+                layoutMode = LayoutMode.SPLIT
+            )
+        }
+        persist()
+        syncEngineAndService()
+    }
+
     fun toggleLayoutMode() {
         _uiState.update { s ->
             val nextMode = if (s.layoutMode == LayoutMode.SINGLE) LayoutMode.SPLIT else LayoutMode.SINGLE
@@ -183,6 +236,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         syncEngineAndService()
     }
 
+    fun setSplitRatio(ratio: Float, commit: Boolean) {
+        val clamped = ratio.coerceIn(0.15f, 0.85f)
+        _uiState.update { it.copy(splitRatio = clamped) }
+        if (commit) persist()
+    }
+
     fun toggleGlobalIdleTotal() {
         _uiState.update { it.copy(globalIdleTotal = !it.globalIdleTotal) }
         syncEngineAndService()
@@ -190,13 +249,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppBackgroundStateChanged(inBackground: Boolean) {
         if (_uiState.value.appInBackground == inBackground) return
+        val latestFromDisk = repo.load()
+        val granted = checkBatteryExemption()
         _uiState.update {
             it.copy(
                 appInBackground = inBackground,
-                batteryExemptionGranted = if (!inBackground) checkBatteryExemption() else it.batteryExemptionGranted
+                batteryExemptionGranted = granted,
+                batteryReminderDismissed = latestFromDisk.batteryReminderDismissed
             )
         }
+        if (!inBackground && granted) {
+            NotificationHelper.cancelBatteryWarning(app)
+        }
         syncEngineAndService()
+    }
+
+    fun maybeNotifyBatteryWhenBackgrounded() {
+        val s = _uiState.value
+        val latest = repo.load()
+        val granted = checkBatteryExemption()
+        if (s.activeAccountsCount > 0 && !granted && !latest.batteryReminderDismissed) {
+            NotificationHelper.notifyBatteryOptimizationWarning(app)
+        }
     }
 
     fun activateTouchProtection() {
@@ -238,6 +312,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         syncEngineAndService()
     }
 
+    fun setDoubleTapZoomEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(doubleTapZoomEnabled = enabled) }
+        persist()
+        syncEngineAndService()
+    }
+
+    fun setPinchZoomEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(pinchZoomEnabled = enabled) }
+        persist()
+        syncEngineAndService()
+    }
+
     fun setAutoIdleOnMinimize(enabled: Boolean) {
         _uiState.update { it.copy(autoIdleOnMinimize = enabled) }
         persist()
@@ -259,6 +345,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setShowFloatingTouchButton(show: Boolean) {
         _uiState.update { it.copy(showFloatingTouchButton = show) }
         persist()
+    }
+
+    fun completeOnboarding() {
+        _uiState.update { it.copy(onboardingCompleted = true) }
+        persist()
+    }
+
+    fun reopenOnboarding() {
+        _uiState.update { it.copy(onboardingCompleted = false) }
+        persist()
+    }
+
+    fun resetBatteryReminder() {
+        _uiState.update { it.copy(batteryReminderDismissed = false) }
+        persist()
+    }
+
+    fun checkForUpdates(manual: Boolean = true) {
+        appUpdater.checkForUpdates(manual)
+    }
+
+    fun startUpdate(activity: Activity) {
+        appUpdater.startUpdate(activity)
+    }
+
+    fun installDownloadedUpdate(activity: Activity) {
+        appUpdater.installDownloadedUpdate(activity)
+    }
+
+    fun dismissUpdateBanner() {
+        appUpdater.dismiss()
     }
 
     fun addAccount(name: String, rawUrl: String) {
@@ -362,6 +479,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         geckoManager.reloadAccount(accountId)
     }
 
+    fun refreshExtensionCatalog(silent: Boolean = false) {
+        extensionCatalogManager.refreshCatalog(silent = silent)
+    }
+
+    fun installOrUpdatePlugin(entry: CatalogExtension) {
+        extensionCatalogManager.installOrUpdate(entry) {
+            geckoManager.pushPluginsToAllPorts(reloadTabs = true)
+        }
+    }
+
+    fun togglePlugin(pluginId: String, enabled: Boolean) {
+        extensionCatalogManager.setPluginEnabled(pluginId, enabled) {
+            geckoManager.pushPluginsToAllPorts(reloadTabs = true)
+        }
+    }
+
+    fun uninstallPlugin(pluginId: String) {
+        extensionCatalogManager.uninstallPlugin(pluginId) {
+            geckoManager.pushPluginsToAllPorts(reloadTabs = true)
+        }
+    }
+
     fun toggleExtension(extId: String, enabled: Boolean) {
         geckoManager.setExtensionEnabled(extId, enabled) {
             persist()
@@ -378,6 +517,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearExtensionMessage() {
         geckoManager.clearExtensionMessage()
+        extensionCatalogManager.clearMessages()
     }
 
     fun setShowBlockIdlePanel(show: Boolean) {

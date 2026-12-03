@@ -1,5 +1,3 @@
-import groovy.json.JsonOutput
-import groovy.json.JsonSlurper
 import java.util.Properties
 
 plugins {
@@ -11,54 +9,13 @@ plugins {
 val syncSharedWebAssets by tasks.registering {
     val repoRoot = rootProject.projectDir.parentFile
     val extSrcDir = file("${repoRoot}/extensions/blockidle-estado-extensao/v2")
-    val extDestDir = file("src/main/assets/extensions/blockidle-estado-extensao")
     val panelSrcHtml = file("${repoRoot}/src/blockidle_panel.html")
     val panelDestDir = file("src/main/assets/panel")
 
-    inputs.dir(extSrcDir)
     inputs.file(panelSrcHtml)
-    outputs.dir(extDestDir)
     outputs.dir(panelDestDir)
 
     doLast {
-        if (extSrcDir.isDirectory) {
-            extDestDir.mkdirs()
-            val catalogSrc = File(extSrcDir, "catalog_fallback.js")
-            if (catalogSrc.isFile) {
-                catalogSrc.copyTo(File(extDestDir, "catalog_fallback.js"), overwrite = true)
-            }
-            val contentSrc = File(extSrcDir, "content.js")
-            if (contentSrc.isFile) {
-                var js = contentSrc.readText(Charsets.UTF_8)
-                // Make standalone drawer mobile-friendly on narrow viewports and default collapsed on mobile
-                js = js.replace(
-                    "panelOpen: true,",
-                    "panelOpen: (typeof window !== 'undefined' ? window.innerWidth > 760 : false),"
-                )
-                js = js.replace(
-                    "#bi-hud-panel.bi-hidden { display: none; }",
-                    "#bi-hud-panel.bi-hidden { display: none !important; }\n" +
-                        "    @media (max-width: 760px) { #bi-hud-panel { width: 88vw !important; max-width: 340px; height: 62vh !important; position: fixed !important; bottom: 0; right: 0; top: auto !important; border-radius: 12px 0 0 0; } }"
-                )
-                File(extDestDir, "content.js").writeText(js, Charsets.UTF_8)
-            }
-            val manifestSrc = File(extSrcDir, "manifest.json")
-            if (manifestSrc.isFile) {
-                @Suppress("UNCHECKED_CAST")
-                val json = JsonSlurper().parse(manifestSrc) as MutableMap<String, Any?>
-                json["browser_specific_settings"] = mapOf(
-                    "gecko" to mapOf(
-                        "id" to "blockidle@trinityds.com.br",
-                        "strict_min_version" to "128.0"
-                    )
-                )
-                File(extDestDir, "manifest.json").writeText(
-                    JsonOutput.prettyPrint(JsonOutput.toJson(json)),
-                    Charsets.UTF_8
-                )
-            }
-        }
-
         if (panelSrcHtml.isFile) {
             panelDestDir.mkdirs()
             panelSrcHtml.copyTo(File(panelDestDir, "blockidle_panel.html"), overwrite = true)
@@ -93,11 +50,23 @@ android {
         applicationId = "br.com.trinityds.idlenav"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.0.1"
+        versionCode = 4
+        versionName = "1.0.2"
 
         ndk {
             abiFilters += if (arm64Only) listOf("arm64-v8a") else listOf("arm64-v8a", "x86_64")
+        }
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("play") {
+            dimension = "distribution"
+            buildConfigField("String", "UPDATE_CHANNEL", "\"play\"")
+        }
+        create("github") {
+            dimension = "distribution"
+            buildConfigField("String", "UPDATE_CHANNEL", "\"github\"")
         }
     }
 
@@ -155,6 +124,7 @@ dependencies {
     implementation(composeBom)
 
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.fragment:fragment-ktx:1.8.5")
     implementation("androidx.activity:activity-compose:1.10.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
@@ -168,6 +138,8 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
 
     implementation("org.mozilla.geckoview:geckoview:145.0.20251106194447")
+
+    "playImplementation"("com.google.android.play:app-update-ktx:2.1.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

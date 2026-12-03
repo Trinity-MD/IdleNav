@@ -21,10 +21,14 @@ data class PersistedConfig(
     val slot1AccountId: String? = "acc_1",
     val slot2AccountId: String? = null,
     val touchDimPercent: Int = 92,
-    val blockIdleExtEnabled: Boolean = false,
     val renderQuality: RenderQuality = RenderQuality.NATIVE,
     val pageZoomPct: Int = 100,
     val desktopMode: Boolean = false,
+    val doubleTapZoomEnabled: Boolean = false,
+    val pinchZoomEnabled: Boolean = false,
+    val splitRatio: Float = 0.5f,
+    val onboardingCompleted: Boolean = false,
+    val batteryReminderDismissed: Boolean = false,
     val autoIdleOnMinimize: Boolean = true,
     val autoIdleOnTouchLock: Boolean = true,
     val globalMuted: Boolean = false,
@@ -68,10 +72,14 @@ class ConfigRepository(context: Context) {
                 slot1AccountId = slot1,
                 slot2AccountId = slot2,
                 touchDimPercent = root.optInt("touchDimPercent", 92).coerceIn(1, 100),
-                blockIdleExtEnabled = root.optBoolean("blockIdleExtEnabled", false),
                 renderQuality = qual,
                 pageZoomPct = root.optInt("pageZoomPct", 100).coerceIn(50, 150),
                 desktopMode = root.optBoolean("desktopMode", false),
+                doubleTapZoomEnabled = root.optBoolean("doubleTapZoomEnabled", false),
+                pinchZoomEnabled = root.optBoolean("pinchZoomEnabled", false),
+                splitRatio = root.optDouble("splitRatio", 0.5).toFloat().coerceIn(0.15f, 0.85f),
+                onboardingCompleted = root.optBoolean("onboardingCompleted", false),
+                batteryReminderDismissed = root.optBoolean("batteryReminderDismissed", false),
                 autoIdleOnMinimize = root.optBoolean("autoIdleOnMinimize", true),
                 autoIdleOnTouchLock = root.optBoolean("autoIdleOnTouchLock", true),
                 globalMuted = root.optBoolean("globalMuted", false),
@@ -101,10 +109,14 @@ class ConfigRepository(context: Context) {
         root.put("slot1AccountId", config.slot1AccountId ?: "")
         root.put("slot2AccountId", config.slot2AccountId ?: "")
         root.put("touchDimPercent", config.touchDimPercent.coerceIn(1, 100))
-        root.put("blockIdleExtEnabled", config.blockIdleExtEnabled)
         root.put("renderQuality", config.renderQuality.key)
         root.put("pageZoomPct", config.pageZoomPct.coerceIn(50, 150))
         root.put("desktopMode", config.desktopMode)
+        root.put("doubleTapZoomEnabled", config.doubleTapZoomEnabled)
+        root.put("pinchZoomEnabled", config.pinchZoomEnabled)
+        root.put("splitRatio", config.splitRatio.coerceIn(0.15f, 0.85f).toDouble())
+        root.put("onboardingCompleted", config.onboardingCompleted)
+        root.put("batteryReminderDismissed", config.batteryReminderDismissed)
         root.put("autoIdleOnMinimize", config.autoIdleOnMinimize)
         root.put("autoIdleOnTouchLock", config.autoIdleOnTouchLock)
         root.put("globalMuted", config.globalMuted)

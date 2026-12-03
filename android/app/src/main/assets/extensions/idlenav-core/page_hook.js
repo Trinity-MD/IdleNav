@@ -4,13 +4,15 @@
   window.__idlenavIdleTotal = false;
   window.__idlenavQuality = "native";
   window.__idlenavZoomPct = 100;
+  window.__idlenavDoubleTapZoom = false;
   window.__idlenavMuted = false;
+  window.__idlenavRanPlugins = window.__idlenavRanPlugins || {};
 
   let curtainEl = null;
+  let hudObserver = null;
   const audioContexts = new Set();
   const nativeDpr = Math.max(window.devicePixelRatio || 1, 1);
 
-  // 1b. True viewport scaling (50% - 150%) so HUD shrinks while WebGL canvas fills 100% of screen
   function getBaseCssWidth() {
     try {
       const sw = Math.max(window.screen.width || 0, 240);
@@ -22,6 +24,36 @@
     }
   }
 
+  // Compensate BlockIdle extension container so it keeps 100% crisp visual size regardless of page zoom
+  function compensateExtensionHud(num) {
+    try {
+      const hud = document.getElementById("bi-hud-root");
+      if (!hud) return;
+      if (num === 100) {
+        hud.style.zoom = "";
+        hud.style.height = "100vh";
+      } else {
+        hud.style.zoom = (100 / num).toFixed(4);
+        hud.style.height = num + "vh";
+      }
+    } catch (_) {}
+  }
+
+  function ensureHudObserver() {
+    if (hudObserver || typeof MutationObserver === "undefined") return;
+    try {
+      const target = document.documentElement;
+      if (!target) return;
+      hudObserver = new MutationObserver(() => {
+        if (document.getElementById("bi-hud-root")) {
+          compensateExtensionHud(window.__idlenavZoomPct);
+        }
+      });
+      hudObserver.observe(target, { childList: true, subtree: true });
+    } catch (_) {}
+  }
+
+  // True viewport scaling (50% - 150%) so HUD shrinks while WebGL canvas fills 100% of screen
   function applyPageZoom(pct) {
     const num = Math.max(50, Math.min(150, Math.round(Number(pct) || 100)));
     window.__idlenavZoomPct = num;
@@ -52,9 +84,14 @@
             `width=${targetWidth}, initial-scale=${scale.toFixed(3)}, minimum-scale=${Math.min(scale, 0.5).toFixed(3)}, maximum-scale=3.0, user-scalable=yes`
           );
         }
+        compensateExtensionHud(num);
+        ensureHudObserver();
         window.dispatchEvent(new Event("resize"));
         window.setTimeout(() => {
-          try { window.dispatchEvent(new Event("resize")); } catch (_) {}
+          try {
+            compensateExtensionHud(window.__idlenavZoomPct);
+            window.dispatchEvent(new Event("resize"));
+          } catch (_) {}
         }, 120);
       } catch (_) {}
     };
@@ -66,11 +103,36 @@
     }
   }
 
+  // Toggle accidental double-tap zoom without touching <canvas> interaction
+  function applyDoubleTapZoom(enabled) {
+    window.__idlenavDoubleTapZoom = !!enabled;
+    const applyStyle = () => {
+      try {
+        const existing = document.getElementById("__idlenav_touch_style");
+        if (enabled) {
+          if (existing) existing.remove();
+          return;
+        }
+        if (!existing && (document.head || document.documentElement)) {
+          const st = document.createElement("style");
+          st.id = "__idlenav_touch_style";
+          st.textContent = "html, body { touch-action: manipulation !important; }";
+          (document.head || document.documentElement).appendChild(st);
+        }
+      } catch (_) {}
+    };
+    if (document.head || document.documentElement) {
+      applyStyle();
+    } else {
+      window.addEventListener("DOMContentLoaded", applyStyle, { once: true });
+    }
+  }
+
   window.addEventListener("orientationchange", () => {
     window.setTimeout(() => applyPageZoom(window.__idlenavZoomPct), 150);
   });
 
-  // 1. Visibility spoof (safe MAIN world getters, no global addEventListener override)
+  // Visibility spoof
   try {
     Object.defineProperty(Document.prototype, "hidden", {
       configurable: true,
@@ -83,7 +145,7 @@
     Document.prototype.hasFocus = () => true;
   } catch (_) {}
 
-  // 2. Render quality scale (native or fixed height 240..720)
+  // Render quality scale (native or fixed height 240..720)
   function applyRenderQuality(q) {
     window.__idlenavQuality = q || "native";
     const targetH = q === "240p" ? 240 : q === "360p" ? 360 : q === "480p" ? 480 : q === "720p" ? 720 : 0;
@@ -104,7 +166,7 @@
     } catch (_) {}
   }
 
-  // 3. Mute AudioContext & media elements on demand
+  // Mute AudioContext & media elements on demand
   try {
     const OrigAC = window.AudioContext || window.webkitAudioContext;
     if (typeof OrigAC === "function") {
@@ -137,7 +199,7 @@
     } catch (_) {}
   }
 
-  // 4. WebGL Idle Total hook (zero overhead when Idle Total is OFF)
+  // WebGL Idle Total hook
   try {
     const origGetContext = HTMLCanvasElement.prototype.getContext;
     const hookedCtx = new WeakSet();
@@ -188,6 +250,44 @@
     } catch (_) {}
   }
 
+  function runPluginsInMainWorld(plugins) {
+    if (!Array.isArray(plugins)) return;
+    window.__idlenavRanPlugins = window.__idlenavRanPlugins || {};
+    for (const pl of plugins) {
+      if (!pl || !pl.id || !pl.code) continue;
+      if (window.__idlenavRanPlugins[pl.id]) continue;
+
+      let executed = false;
+      try {
+        const parent = document.head || document.documentElement;
+        if (parent) {
+          const safeId = JSON.stringify(String(pl.id));
+          const st = document.createElement("script");
+          st.textContent = `(() => {
+            window.__idlenavRanPlugins = window.__idlenavRanPlugins || {};
+            if (window.__idlenavRanPlugins[${safeId}]) return;
+            window.__idlenavRanPlugins[${safeId}] = true;
+            ${pl.code}
+          })();`;
+          parent.appendChild(st);
+          st.remove();
+          executed = !!window.__idlenavRanPlugins[pl.id];
+        }
+      } catch (_) {}
+
+      if (!executed) {
+        window.__idlenavRanPlugins[pl.id] = true;
+        try {
+          (0, eval)(pl.code);
+        } catch (err) {
+          try { console.error("[IdleNav Plugin Error]", pl.id, err); } catch (_) {}
+        }
+      }
+    }
+    compensateExtensionHud(window.__idlenavZoomPct);
+    ensureHudObserver();
+  }
+
   window.addEventListener("message", (ev) => {
     if (ev.source !== window || !ev.data || !ev.data.__idlenavBridge) return;
     const p = ev.data.payload;
@@ -195,6 +295,11 @@
     if (p.cmd === "set_idle_total") applyIdleTotal(!!p.enabled);
     if (p.cmd === "set_render_quality") applyRenderQuality(p.quality);
     if (p.cmd === "set_zoom") applyPageZoom(p.zoomPct);
+    if (p.cmd === "set_double_tap_zoom") applyDoubleTapZoom(!!p.enabled);
     if (p.cmd === "set_muted") applyMute(!!p.muted);
+    if (p.cmd === "run_plugins") runPluginsInMainWorld(p.plugins);
   });
+
+  // Apply default touch-action immediately on load to prevent accidental double-tap zoom
+  applyDoubleTapZoom(false);
 })();

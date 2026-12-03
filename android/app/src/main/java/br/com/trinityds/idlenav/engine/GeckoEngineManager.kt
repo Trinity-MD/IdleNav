@@ -2,8 +2,11 @@ package br.com.trinityds.idlenav.engine
 
 import android.content.Context
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
 import br.com.trinityds.idlenav.data.ConfigRepository
+import br.com.trinityds.idlenav.extensions.ActivePluginPayload
 import br.com.trinityds.idlenav.model.AccountConfig
 import br.com.trinityds.idlenav.model.AccountRuntimeState
 import br.com.trinityds.idlenav.model.ExtensionItem
@@ -13,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
@@ -30,20 +34,26 @@ class GeckoEngineManager(private val appContext: Context) {
         val settings = GeckoRuntimeSettings.Builder()
             .javaScriptEnabled(true)
             .consoleOutput(true)
-            .forceUserScalableEnabled(true)
+            .doubleTapZoomingEnabled(false)
+            .inputAutoZoomEnabled(false)
+            .forceUserScalableEnabled(false)
             .build()
         GeckoRuntime.create(appContext, settings)
     }
 
+    var onProcessRecovered: ((accountId: String, accountName: String) -> Unit)? = null
+
     private val sessions = mutableMapOf<String, GeckoSession>()
+    private val accountNames = mutableMapOf<String, String>()
+    private val lastRecoveryNotifyAt = mutableMapOf<String, Long>()
     private val attachedViews = mutableMapOf<GeckoSession, GeckoView>()
     private val lastIdleKilledByAccount = mutableMapOf<String, Boolean>()
     private val corePorts = mutableSetOf<WebExtension.Port>()
 
     private val installedExtensions = mutableMapOf<String, WebExtension>()
-    private val extensionDescriptions = mapOf(
-        BLOCKIDLE_EXT_ID to "Painel auxiliar opcional para BlockIdle (desativado por padrão; ative quando for jogar)."
-    )
+    private var pluginPayloadsProvider: (() -> List<ActivePluginPayload>)? = null
+    private var pluginRevision = 0L
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val _runtimeStates = MutableStateFlow<Map<String, AccountRuntimeState>>(emptyMap())
     val runtimeStates: StateFlow<Map<String, AccountRuntimeState>> = _runtimeStates.asStateFlow()
@@ -57,14 +67,21 @@ class GeckoEngineManager(private val appContext: Context) {
     private var currentRenderQuality: RenderQuality = RenderQuality.NATIVE
     private var currentZoomPct: Int = 100
     private var currentDesktopMode: Boolean = false
+    private var currentDoubleTapZoom: Boolean = false
+    private var currentPinchZoom: Boolean = false
     private var currentMuted: Boolean = false
     private var initialized = false
 
+    fun setPluginPayloadsProvider(provider: () -> List<ActivePluginPayload>) {
+        pluginPayloadsProvider = provider
+    }
+
     fun initialize(
-        blockIdleEnabled: Boolean,
         quality: RenderQuality,
         zoomPct: Int,
         desktopMode: Boolean,
+        doubleTapZoom: Boolean,
+        pinchZoom: Boolean,
         muted: Boolean
     ) {
         if (initialized) return
@@ -72,10 +89,14 @@ class GeckoEngineManager(private val appContext: Context) {
         currentRenderQuality = quality
         currentZoomPct = zoomPct.coerceIn(50, 150)
         currentDesktopMode = desktopMode
+        currentDoubleTapZoom = doubleTapZoom
+        currentPinchZoom = pinchZoom
         currentMuted = muted
-        runtime
+        runtime.settings.doubleTapZoomingEnabled = doubleTapZoom
+        runtime.settings.forceUserScalableEnabled = pinchZoom || (zoomPct != 100)
+        runtime.settings.inputAutoZoomEnabled = false
         installBuiltInCoreExtension()
-        installBuiltInBlockIdleExtension(blockIdleEnabled)
+        cleanupLegacyBuiltInBlockIdle()
         refreshExtensionsList()
     }
 
@@ -96,6 +117,7 @@ class GeckoEngineManager(private val appContext: Context) {
                                         }
                                     })
                                     pushSettingsToPorts()
+                                    pushPluginsToPort(port)
                                 }
                             },
                             "idlenav_core"
@@ -109,25 +131,22 @@ class GeckoEngineManager(private val appContext: Context) {
             )
     }
 
-    private fun installBuiltInBlockIdleExtension(initiallyEnabled: Boolean) {
-        runtime.webExtensionController
-            .installBuiltIn("resource://android/assets/extensions/blockidle-estado-extensao/")
-            .accept(
-                { ext ->
-                    if (ext != null) {
-                        installedExtensions[ext.id] = ext
-                        if (!initiallyEnabled) {
-                            runtime.webExtensionController.disable(ext, WebExtensionController.EnableSource.USER)
+    private fun cleanupLegacyBuiltInBlockIdle() {
+        runtime.webExtensionController.list().accept(
+            { list ->
+                val legacy = (list ?: emptyList()).firstOrNull { it.id == LEGACY_BLOCKIDLE_EXT_ID }
+                if (legacy != null) {
+                    runtime.webExtensionController.uninstall(legacy).accept(
+                        { refreshExtensionsList() },
+                        {
+                            runtime.webExtensionController.disable(legacy, WebExtensionController.EnableSource.USER)
                                 .accept({ refreshExtensionsList() }, { refreshExtensionsList() })
-                        } else {
-                            refreshExtensionsList()
                         }
-                    }
-                },
-                { err ->
-                    _extensionMessage.value = "Aviso ao carregar BlockIdle v2: ${err?.message ?: "falha"}"
+                    )
                 }
-            )
+            },
+            { _ -> }
+        )
     }
 
     /**
@@ -175,13 +194,27 @@ class GeckoEngineManager(private val appContext: Context) {
         renderQuality: RenderQuality,
         pageZoomPct: Int,
         desktopMode: Boolean,
+        doubleTapZoomEnabled: Boolean,
+        pinchZoomEnabled: Boolean,
         globalMuted: Boolean
     ) {
         val desktopModeChanged = currentDesktopMode != desktopMode
         currentRenderQuality = renderQuality
         currentZoomPct = pageZoomPct.coerceIn(50, 150)
         currentDesktopMode = desktopMode
+        currentDoubleTapZoom = doubleTapZoomEnabled
+        currentPinchZoom = pinchZoomEnabled
         currentMuted = globalMuted
+
+        if (initialized) {
+            runtime.settings.doubleTapZoomingEnabled = doubleTapZoomEnabled
+            runtime.settings.forceUserScalableEnabled = pinchZoomEnabled || (currentZoomPct != 100)
+            runtime.settings.inputAutoZoomEnabled = false
+        }
+
+        for (acc in accounts) {
+            accountNames[acc.id] = acc.name
+        }
 
         if (desktopModeChanged) {
             val targetUa = if (desktopMode) {
@@ -269,9 +302,59 @@ class GeckoEngineManager(private val appContext: Context) {
                 port.postMessage(JSONObject().put("cmd", "set_idle_total").put("enabled", allKilled))
                 port.postMessage(JSONObject().put("cmd", "set_render_quality").put("quality", currentRenderQuality.key))
                 port.postMessage(JSONObject().put("cmd", "set_zoom").put("zoomPct", currentZoomPct))
+                port.postMessage(JSONObject().put("cmd", "set_double_tap_zoom").put("enabled", currentDoubleTapZoom))
                 port.postMessage(JSONObject().put("cmd", "set_muted").put("muted", currentMuted))
             } catch (_: Exception) {
             }
+        }
+    }
+
+    fun pushPluginsToAllPorts(reloadTabs: Boolean) {
+        val payloads = pluginPayloadsProvider?.invoke().orEmpty()
+        val revision = ++pluginRevision
+        for (port in corePorts.toList()) {
+            pushPluginsToPort(port, payloads, revision)
+        }
+        if (reloadTabs && sessions.isNotEmpty()) {
+            mainHandler.postDelayed({
+                sessions.values.forEach { it.reload() }
+            }, 180L)
+        }
+    }
+
+    private fun pushPluginsToPort(
+        port: WebExtension.Port,
+        payloads: List<ActivePluginPayload> = pluginPayloadsProvider?.invoke().orEmpty(),
+        revision: Long = pluginRevision
+    ) {
+        try {
+            port.postMessage(
+                JSONObject()
+                    .put("cmd", "plugins_begin")
+                    .put("revision", revision)
+            )
+            for (pl in payloads) {
+                val chunks = pl.code.chunked(PLUGIN_CHUNK_CHARS)
+                val matchesArr = JSONArray(pl.matches)
+                chunks.forEachIndexed { idx, chunk ->
+                    port.postMessage(
+                        JSONObject()
+                            .put("cmd", "plugin_chunk")
+                            .put("id", pl.id)
+                            .put("matches", matchesArr)
+                            .put("runAt", pl.runAt)
+                            .put("world", pl.world)
+                            .put("chunkIndex", idx)
+                            .put("data", chunk)
+                    )
+                }
+            }
+            port.postMessage(
+                JSONObject()
+                    .put("cmd", "plugins_commit")
+                    .put("revision", revision)
+            )
+        } catch (_: Exception) {
         }
     }
 
@@ -363,6 +446,14 @@ class GeckoEngineManager(private val appContext: Context) {
                     map + (account.id to prev.copy(title = title.orEmpty()))
                 }
             }
+
+            override fun onCrash(session: GeckoSession) {
+                handleProcessLost(account, session)
+            }
+
+            override fun onKill(session: GeckoSession) {
+                handleProcessLost(account, session)
+            }
         }
 
         session.permissionDelegate = object : GeckoSession.PermissionDelegate {
@@ -386,6 +477,19 @@ class GeckoEngineManager(private val appContext: Context) {
         session.loadUri(account.url)
         sessions[account.id] = session
         return session
+    }
+
+    private fun handleProcessLost(account: AccountConfig, session: GeckoSession) {
+        val targetUrl = _runtimeStates.value[account.id]?.currentUrl?.takeIf { it.isNotBlank() } ?: account.url
+        if (targetUrl.isNotBlank()) {
+            session.loadUri(targetUrl)
+        }
+        val now = System.currentTimeMillis()
+        val last = lastRecoveryNotifyAt[account.id] ?: 0L
+        if (now - last > 5_000L) {
+            lastRecoveryNotifyAt[account.id] = now
+            onProcessRecovered?.invoke(account.id, accountNames[account.id] ?: account.name)
+        }
     }
 
     fun setExtensionEnabled(extId: String, enabled: Boolean, onUpdated: ((Boolean) -> Unit)? = null) {
@@ -442,7 +546,7 @@ class GeckoEngineManager(private val appContext: Context) {
     }
 
     fun uninstallExtension(extId: String) {
-        if (extId == CORE_EXT_ID || extId == BLOCKIDLE_EXT_ID) return
+        if (extId == CORE_EXT_ID) return
         val ext = installedExtensions[extId] ?: return
         runtime.webExtensionController.uninstall(ext).accept(
             {
@@ -464,7 +568,7 @@ class GeckoEngineManager(private val appContext: Context) {
         runtime.webExtensionController.list().accept(
             { list ->
                 val items = (list ?: emptyList())
-                    .filter { it.id != CORE_EXT_ID }
+                    .filter { it.id != CORE_EXT_ID && it.id != LEGACY_BLOCKIDLE_EXT_ID }
                     .map { ext ->
                         installedExtensions[ext.id] = ext
                         ExtensionItem(
@@ -474,12 +578,10 @@ class GeckoEngineManager(private val appContext: Context) {
                             enabled = ext.metaData.enabled,
                             builtIn = ext.isBuiltIn,
                             sourceUri = ext.location,
-                            description = extensionDescriptions[ext.id]
-                                ?: ext.metaData.description
+                            description = ext.metaData.description
                                 ?: "Extensão importada pelo usuário"
                         )
                     }
-                    .sortedByDescending { it.id == BLOCKIDLE_EXT_ID }
                 _extensions.value = items
             },
             { _ -> }
@@ -498,6 +600,7 @@ class GeckoEngineManager(private val appContext: Context) {
 
     companion object {
         const val CORE_EXT_ID = "idlenav-core@trinityds.com.br"
-        const val BLOCKIDLE_EXT_ID = "blockidle@trinityds.com.br"
+        const val LEGACY_BLOCKIDLE_EXT_ID = "blockidle@trinityds.com.br"
+        private const val PLUGIN_CHUNK_CHARS = 150_000
     }
 }
