@@ -19,6 +19,7 @@
       line-height: 1.35;
     }
     #bi-hud-panel {
+      position: relative;
       width: 100%;
       height: 100%;
       display: flex;
@@ -328,6 +329,109 @@
     }
     .bi-dps-cell.hot { border-color: rgba(248, 113, 113, 0.55); }
     .bi-dps-cell.idle .bi-dps-val { color: #64748B; }
+    .bi-period-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-bottom: 7px;
+    }
+    .bi-period-btn {
+      background: #191D2A;
+      border: 1px solid #262D42;
+      color: #94A3B8;
+      border-radius: 4px;
+      padding: 3px 7px;
+      font-size: 10.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .bi-period-btn:hover { border-color: #6366F1; color: #F8FAFC; }
+    .bi-period-btn.active { background: #6366F1; border-color: #6366F1; color: #FFFFFF; }
+    .bi-alert-banner {
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid rgba(239, 68, 68, 0.55);
+      color: #FCA5A5;
+      border-radius: 6px;
+      padding: 6px 8px;
+      margin-bottom: 7px;
+      font-size: 10.5px;
+      font-weight: 600;
+    }
+    .bi-tut-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 8px;
+      background: rgba(99, 102, 241, 0.16);
+      border-bottom: 1px solid #3730A3;
+      font-size: 10.5px;
+      color: #E0E7FF;
+      flex-shrink: 0;
+    }
+    .bi-tut-banner.bi-hidden { display: none; }
+    #bi-tutorial-overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(11, 16, 32, 0.94);
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 14px;
+    }
+    #bi-tutorial-overlay.bi-hidden { display: none; }
+    .bi-tut-modal {
+      width: 100%;
+      max-height: 100%;
+      overflow-y: auto;
+      background: #161B2B;
+      border: 1px solid #4F46E5;
+      border-radius: 10px;
+      padding: 12px;
+      box-shadow: 0 10px 28px rgba(0,0,0,0.65);
+    }
+    .bi-tut-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+    }
+    .bi-tut-step-pill {
+      font-size: 10px;
+      font-weight: 700;
+      color: #22D3EE;
+      background: rgba(34, 211, 238, 0.12);
+      border: 1px solid rgba(34, 211, 238, 0.35);
+      border-radius: 999px;
+      padding: 2px 8px;
+    }
+    .bi-tut-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #F8FAFC;
+      margin-bottom: 6px;
+    }
+    .bi-tut-body {
+      font-size: 11.5px;
+      color: #CBD5E1;
+      line-height: 1.45;
+      margin-bottom: 8px;
+    }
+    .bi-tut-list {
+      margin: 0 0 12px 0;
+      padding-left: 16px;
+      color: #94A3B8;
+      font-size: 11px;
+      line-height: 1.45;
+    }
+    .bi-tut-list li { margin-bottom: 4px; }
+    .bi-tut-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
   </style>
 </head>
 <body>
@@ -630,12 +734,16 @@
       // --- Sessions per IdleNav account ---
       const STORAGE_PREFS_KEY = 'bi_v2_docked_prefs';
       const STORAGE_SESSION_PREFIX = 'bi_v2_sessao_';
+      const STORAGE_LOST_HIST_PREFIX = 'bi_ext_v2_lost_hist_';
 
       const DEFAULT_PREFS = {
         showMetrics: true,
         showCraft: true,
+        showLost: true,
         onDemand: false,
         period: 'session',
+        lostPeriod: 'all',
+        tutorialSeen: false,
         areaFilter: 'all',
         trackedItemId: 'auto',
         dropsSearch: '',
@@ -870,7 +978,186 @@
           if (sess.samples.length > 360) sess.samples.shift();
         }
         saveSessionState(sess);
+        recordLostSnapshot(estado);
       }
+
+      const LOST_PERIODS = [
+        { key: 'all', label: 'Geral', mins: 0 },
+        { key: '1440', label: '24h', mins: 1440 },
+        { key: '720', label: '12h', mins: 720 },
+        { key: '360', label: '6h', mins: 360 },
+        { key: '180', label: '3h', mins: 180 },
+        { key: '60', label: '1h', mins: 60 },
+        { key: '30', label: '30m', mins: 30 },
+        { key: '15', label: '15m', mins: 15 },
+      ];
+
+      function snapshotLostMap(estado) {
+        const out = {};
+        if (estado && estado.perdidos && typeof estado.perdidos === 'object') {
+          for (const [k, v] of Object.entries(estado.perdidos)) {
+            const n = Math.floor(Number(v) || 0);
+            if (Number.isFinite(n) && n > 0) out[k] = n;
+          }
+        }
+        return out;
+      }
+
+      function lostMapsEqual(a, b) {
+        const ka = Object.keys(a || {});
+        const kb = Object.keys(b || {});
+        if (ka.length !== kb.length) return false;
+        for (const k of ka) {
+          if ((a[k] || 0) !== (b[k] || 0)) return false;
+        }
+        return true;
+      }
+
+      function loadLostHistory(accId) {
+        try {
+          const raw = window.localStorage.getItem(STORAGE_LOST_HIST_PREFIX + accId);
+          if (!raw) return [];
+          const arr = JSON.parse(raw);
+          return Array.isArray(arr) ? arr : [];
+        } catch (_) {
+          return [];
+        }
+      }
+
+      function saveLostHistory(accId, arr) {
+        try {
+          window.localStorage.setItem(STORAGE_LOST_HIST_PREFIX + accId, JSON.stringify(arr));
+        } catch (_) {}
+      }
+
+      function recordLostSnapshot(estado) {
+        if (!estado || typeof estado !== 'object') return;
+        const accId = String(estado.id || 'conta');
+        const now = Number(estado.agora) || Date.now();
+        const curMap = snapshotLostMap(estado);
+        const hist = loadLostHistory(accId);
+        const last = hist[hist.length - 1];
+        if (!last || !lostMapsEqual(last.map, curMap) || now - last.ts >= 120000) {
+          hist.push({ ts: now, map: curMap });
+          const cutoff = now - 26 * 3600000;
+          while (hist.length > 2 && hist[1].ts < cutoff) {
+            hist.shift();
+          }
+          if (hist.length > 900) {
+            hist.splice(0, hist.length - 900);
+          }
+          saveLostHistory(accId, hist);
+        }
+      }
+
+      function computeLostReport(estado, periodKey) {
+        if (!estado || typeof estado !== 'object') return null;
+        const accId = String(estado.id || 'conta');
+        const now = Number(estado.agora) || Date.now();
+        const curMap = snapshotLostMap(estado);
+        let totalOverall = 0;
+        for (const v of Object.values(curMap)) totalOverall += v;
+
+        const def = LOST_PERIODS.find((p) => p.key === periodKey) || LOST_PERIODS[0];
+        if (def.key === 'all') {
+          const rows = Object.entries(curMap)
+            .map(([id, qty]) => ({ id, name: itemName(id), qty, totalQty: qty }))
+            .sort((a, b) => b.qty - a.qty || a.name.localeCompare(b.name, 'pt-BR'));
+          return {
+            isGeneral: true,
+            label: def.label,
+            rows,
+            totalQty: totalOverall,
+            totalOverall,
+            partialCoverage: false,
+            coverageMins: 0,
+          };
+        }
+
+        const cutoff = now - def.mins * 60000;
+        const hist = loadLostHistory(accId);
+        let refSnap = null;
+        for (let i = 0; i < hist.length; i++) {
+          if (hist[i].ts <= cutoff) {
+            refSnap = hist[i];
+          } else {
+            break;
+          }
+        }
+        let partialCoverage = false;
+        let coverageMins = def.mins;
+        if (!refSnap) {
+          partialCoverage = true;
+          refSnap = hist[0] || { ts: now, map: curMap };
+          coverageMins = Math.max(1, Math.round((now - refSnap.ts) / 60000));
+        }
+
+        const rows = [];
+        let totalDiff = 0;
+        for (const [id, curQty] of Object.entries(curMap)) {
+          const diff = Math.max(0, curQty - (Number(refSnap.map?.[id]) || 0));
+          if (diff > 0) {
+            totalDiff += diff;
+            rows.push({ id, name: itemName(id), qty: diff, totalQty: curQty });
+          }
+        }
+        rows.sort((a, b) => b.qty - a.qty || b.totalQty - a.totalQty || a.name.localeCompare(b.name, 'pt-BR'));
+
+        return {
+          isGeneral: false,
+          label: def.label,
+          periodMins: def.mins,
+          rows,
+          totalQty: totalDiff,
+          totalOverall,
+          partialCoverage,
+          coverageMins,
+        };
+      }
+
+      const TUTORIAL_STEPS = [
+        {
+          title: '1. O que é a extensão BlockIdle?',
+          body: 'A extensão faz leitura 100% passiva dos dados que o jogo já trafega (/api/estado e /api/eventos), sem enviar comandos nem automatizar cliques.',
+          bullets: [
+            'Totalmente segura: apenas lê e calcula métricas localmente no navegador.',
+            'Histórico de sessão e de itens perdidos ficam salvos separadamente por conta.',
+          ],
+        },
+        {
+          title: '2. 📊 Métricas, DPS & Produtividade',
+          body: 'Veja ondas concluídas, tempo médio por onda, XP/h, Ouro/h, barra de DPS em tempo real (1s/5s/15s/30s/60s) e projeção de drops.',
+          bullets: [
+            'Clique em 📌 na tabela de drops para fixar itens e em 🎯 para medir o item em destaque.',
+            'Use ↻ no topo de Métricas para zerar os contadores da sessão desta conta.',
+          ],
+        },
+        {
+          title: '3. ⚒️ Objetivo / Craft Automático',
+          body: 'Consulte todas as 971+ receitas do BlockIdle, filtre por categoria, busque por nome e marque ★ nos seus itens favoritos.',
+          bullets: [
+            'Soma automaticamente Mochila, Baús, Saco/Bolsas, Fazenda e Minions.',
+            'Clique em Máx para ver quantos crafts já pode fazer agora e acompanhe na árvore o que falta com ETA.',
+          ],
+        },
+        {
+          title: '4. 💀 Lista de Itens Perdidos',
+          body: 'Exibe os itens descartados/perdidos (perdidos do estado.json), com alerta se estiver perdendo itens no momento.',
+          bullets: [
+            'Geral mostra todo o histórico salvo na conta.',
+            'Clique nos filtros 24h, 12h, 6h, 3h, 1h, 30m ou 15m para ver a diferença exata perdida em cada período.',
+          ],
+        },
+        {
+          title: '5. ⚡ Controles Rápidos',
+          body: 'Use a barra superior para deixar o painel do seu jeito:',
+          bullets: [
+            'Ative ou oculte 📊 Métricas, ⚒️ Craft e 💀 Perdidos conforme sua preferência.',
+            '⚡ AoVivo / 💤 SobDem pausa atualizações automáticas para economizar recursos.',
+            '📋 JSON copia o estado útil da conta (Shift+Clique para completo) e ❓ Ajuda reabre este tutorial.',
+          ],
+        },
+      ];
 
       function getActiveRecord() {
         if (!activeIdleNavAccountId) return null;
@@ -1056,7 +1343,7 @@
         'pet', 'petXp', 'petRar', 'guardaPet',
         'compactador', 'autoCompactar', 'apagador', 'minions',
         'cataAndar', 'catacumbasFeitas', 'kuudraFeito',
-        'inventario', 'guardado',
+        'inventario', 'guardado', 'perdidos', 'perdendo',
       ];
 
       function filtrarEstadoUtil(txt) {
@@ -1184,10 +1471,20 @@
           <div class="bi-brand" id="bi-brand-title"><span id="bi-status-dot" class="bi-dot wait"></span>BlockIdle</div>
           <button type="button" id="bi-btn-tog-metrics" class="bi-chip" title="Mostrar/ocultar Métricas">📊 Métricas</button>
           <button type="button" id="bi-btn-tog-craft" class="bi-chip" title="Mostrar/ocultar Craft">⚒️ Craft</button>
+          <button type="button" id="bi-btn-tog-lost" class="bi-chip" title="Mostrar/ocultar Itens Perdidos">💀 Perdidos</button>
           <button type="button" id="bi-btn-ondemand" class="bi-chip" title="Alternar atualização Ao Vivo vs Sob Demanda">⚡ AoVivo</button>
           <button type="button" id="bi-btn-refresh" class="bi-chip" style="display:none;" title="Ler último /api/estado capturado">↻ Atualizar</button>
           <button type="button" id="bi-btn-json" class="bi-chip" title="Clique: JSON útil | Shift+Clique: JSON completo">📋 F5 1x</button>
+          <button type="button" id="bi-btn-tutorial" class="bi-chip" title="Abrir tutorial da extensão">❓ Ajuda</button>
           <button type="button" id="bi-btn-collapse" class="bi-chip" title="Ocultar painel BlockIdle (Ctrl+M)">»</button>
+        </div>
+
+        <div id="bi-tut-banner" class="bi-tut-banner ${uiPrefs.tutorialSeen ? 'bi-hidden' : ''}">
+          <span>👋 Primeira vez? Aprenda tudo rápido no tutorial.</span>
+          <div class="bi-row">
+            <button type="button" id="bi-btn-tut-start" class="bi-chip primary">Ver Tutorial</button>
+            <button type="button" id="bi-btn-tut-skip" class="bi-chip">✕</button>
+          </div>
         </div>
 
         <div class="bi-split-body">
@@ -1235,13 +1532,27 @@
               <div id="bi-craft-result"></div>
             </div>
           </section>
+
+          <section id="bi-sec-lost" class="bi-section">
+            <div class="bi-sec-head">
+              <span>💀 Itens Perdidos</span>
+              <span style="font-size:10px; color:#64748B;">Geral &amp; por período</span>
+            </div>
+            <div id="bi-lost-body" class="bi-scroll"></div>
+          </section>
         </div>
+
+        <div id="bi-tutorial-overlay" class="bi-hidden"></div>
       `;
 
       const dpsBarEl = panelEl.querySelector('#bi-dps-bar');
       const metricsBodyEl = panelEl.querySelector('#bi-metrics-body');
       const craftListEl = panelEl.querySelector('#bi-craft-select');
       const craftResultEl = panelEl.querySelector('#bi-craft-result');
+      const lostBodyEl = panelEl.querySelector('#bi-lost-body');
+      const tutorialOverlayEl = panelEl.querySelector('#bi-tutorial-overlay');
+      const tutorialBannerEl = panelEl.querySelector('#bi-tut-banner');
+      let tutorialStepIndex = 0;
 
       const accountDpsMap = new Map(); // accountId -> { hits: [[ts, dmg, crit]], peak1s, maxHit }
       let lastDpsHtml = '';
@@ -1354,14 +1665,23 @@
 
         const secM = panelEl.querySelector('#bi-sec-metrics');
         const secC = panelEl.querySelector('#bi-sec-craft');
-        if (!uiPrefs.showMetrics && !uiPrefs.showCraft) uiPrefs.showCraft = true;
+        const secL = panelEl.querySelector('#bi-sec-lost');
+        if (!uiPrefs.showMetrics && !uiPrefs.showCraft && !uiPrefs.showLost) uiPrefs.showCraft = true;
+        const visibleCount = (uiPrefs.showMetrics ? 1 : 0) + (uiPrefs.showCraft ? 1 : 0) + (uiPrefs.showLost ? 1 : 0);
         secM.classList.toggle('bi-hidden', !uiPrefs.showMetrics);
         secC.classList.toggle('bi-hidden', !uiPrefs.showCraft);
-        secM.classList.toggle('bi-full', uiPrefs.showMetrics && !uiPrefs.showCraft);
-        secC.classList.toggle('bi-full', uiPrefs.showCraft && !uiPrefs.showMetrics);
+        if (secL) secL.classList.toggle('bi-hidden', !uiPrefs.showLost);
+        secM.classList.toggle('bi-full', uiPrefs.showMetrics && visibleCount === 1);
+        secC.classList.toggle('bi-full', uiPrefs.showCraft && visibleCount === 1);
+        if (secL) secL.classList.toggle('bi-full', uiPrefs.showLost && visibleCount === 1);
 
         panelEl.querySelector('#bi-btn-tog-metrics').className = uiPrefs.showMetrics ? 'bi-chip active' : 'bi-chip';
         panelEl.querySelector('#bi-btn-tog-craft').className = uiPrefs.showCraft ? 'bi-chip active' : 'bi-chip';
+        const lostBtn = panelEl.querySelector('#bi-btn-tog-lost');
+        if (lostBtn) lostBtn.className = uiPrefs.showLost ? 'bi-chip active' : 'bi-chip';
+        if (tutorialBannerEl) {
+          tutorialBannerEl.classList.toggle('bi-hidden', !!uiPrefs.tutorialSeen);
+        }
 
         const modeBtn = panelEl.querySelector('#bi-btn-ondemand');
         modeBtn.textContent = uiPrefs.onDemand ? '💤 SobDem' : '⚡ AoVivo';
@@ -1809,6 +2129,117 @@
         `;
       }
 
+      function renderLostSection() {
+        if (!lostBodyEl || !uiPrefs.showLost) return;
+        const est = getActiveRecord()?.parsed || null;
+        if (!est) {
+          lostBodyEl.innerHTML = `<div class="bi-card"><div class="bi-card-title">Aguardando captura (${escapeHtml(activeIdleNavAccountName)})</div><div>Mova-se ou aguarde o próximo <code>/api/estado</code> desta aba para ver os itens perdidos.</div></div>`;
+          return;
+        }
+
+        const report = computeLostReport(est, uiPrefs.lostPeriod || 'all');
+        if (!report) return;
+
+        const periodBtns = LOST_PERIODS.map((p) => {
+          const act = (uiPrefs.lostPeriod || 'all') === p.key ? 'active' : '';
+          return `<button type="button" class="bi-period-btn ${act}" data-lost-period="${p.key}">${p.label}</button>`;
+        }).join('');
+
+        const losingNow = Boolean(est.perdendo || est.mochilaCheia);
+        const alertHtml = losingNow
+          ? `<div class="bi-alert-banner">⚠️ Atenção: mochila cheia ou descartando itens neste momento!</div>`
+          : '';
+
+        const noteHtml = !report.isGeneral && report.partialCoverage
+          ? `<div class="bi-kpi-sub" style="margin-bottom:6px; color:#FBBF24;">Registro local iniciado há ${fmtInt(report.coverageMins)}m — diferença calculada desde o início da coleta.</div>`
+          : '';
+
+        const rowsHtml = report.rows.map((r) => `<tr>
+          <td>${escapeHtml(r.name)}</td>
+          <td style="text-align:right; color:#F87171;"><b>${fmtInt(r.qty)}</b></td>
+          ${report.isGeneral ? '' : `<td style="text-align:right; color:#94A3B8;">${fmtInt(r.totalQty)}</td>`}
+        </tr>`).join('');
+
+        lostBodyEl.innerHTML = `
+          <div class="bi-period-bar">${periodBtns}</div>
+          ${alertHtml}
+          <div class="bi-card" style="margin-bottom:6px;">
+            <div class="bi-row" style="justify-content:space-between;">
+              <div>
+                <div class="bi-card-title">${report.isGeneral ? 'Total Geral Perdido' : `Perdidos (${escapeHtml(report.label)})`}</div>
+                <div class="bi-kpi-val red">${fmtInt(report.totalQty)} <span style="font-size:10px; color:#94A3B8;">(${report.rows.length} tipos)</span></div>
+              </div>
+              ${report.isGeneral ? '' : `<div style="text-align:right;"><div class="bi-card-title">Acumulado Geral</div><div style="font-size:12px; font-weight:700; color:#CBD5E1;">${fmtInt(report.totalOverall)}</div></div>`}
+            </div>
+            ${noteHtml}
+          </div>
+          <div class="bi-card" style="margin-bottom:0;">
+            ${rowsHtml
+              ? `<table class="bi-table"><thead><tr><th>Item Perdido</th><th style="text-align:right;">${report.isGeneral ? 'Total' : 'Período'}</th>${report.isGeneral ? '' : '<th style="text-align:right;">Geral</th>'}</tr></thead><tbody>${rowsHtml}</tbody></table>`
+              : `<div class="bi-ok" style="padding:4px 0;">✅ Nenhum item perdido ${report.isGeneral ? 'registrado no save' : `nos últimos ${escapeHtml(report.label)}`}.</div>`}
+          </div>
+        `;
+
+        lostBodyEl.querySelectorAll('[data-lost-period]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            uiPrefs.lostPeriod = btn.dataset.lostPeriod;
+            savePrefs(uiPrefs);
+            renderLostSection();
+          });
+        });
+      }
+
+      function renderTutorialStep() {
+        if (!tutorialOverlayEl) return;
+        const step = TUTORIAL_STEPS[tutorialStepIndex] || TUTORIAL_STEPS[0];
+        const total = TUTORIAL_STEPS.length;
+        const bulletsHtml = (step.bullets || []).map((b) => `<li>${escapeHtml(b)}</li>`).join('');
+        tutorialOverlayEl.innerHTML = `
+          <div class="bi-tut-modal">
+            <div class="bi-tut-head">
+              <span class="bi-tut-step-pill">Tutorial ${tutorialStepIndex + 1}/${total}</span>
+              <button type="button" id="bi-tut-close" class="bi-chip">✕ Fechar</button>
+            </div>
+            <div class="bi-tut-title">${escapeHtml(step.title)}</div>
+            <div class="bi-tut-body">${escapeHtml(step.body)}</div>
+            <ul class="bi-tut-list">${bulletsHtml}</ul>
+            <div class="bi-tut-actions">
+              <button type="button" id="bi-tut-prev" class="bi-chip" ${tutorialStepIndex === 0 ? 'disabled style="opacity:0.4; cursor:default;"' : ''}>← Anterior</button>
+              <button type="button" id="bi-tut-next" class="bi-chip primary">${tutorialStepIndex >= total - 1 ? '✓ Concluir' : 'Próximo →'}</button>
+            </div>
+          </div>
+        `;
+
+        const closeTut = () => {
+          uiPrefs.tutorialSeen = true;
+          savePrefs(uiPrefs);
+          tutorialOverlayEl.classList.add('bi-hidden');
+          if (tutorialBannerEl) tutorialBannerEl.classList.add('bi-hidden');
+        };
+        tutorialOverlayEl.querySelector('#bi-tut-close')?.addEventListener('click', closeTut);
+        tutorialOverlayEl.querySelector('#bi-tut-prev')?.addEventListener('click', () => {
+          if (tutorialStepIndex > 0) {
+            tutorialStepIndex--;
+            renderTutorialStep();
+          }
+        });
+        tutorialOverlayEl.querySelector('#bi-tut-next')?.addEventListener('click', () => {
+          if (tutorialStepIndex < total - 1) {
+            tutorialStepIndex++;
+            renderTutorialStep();
+          } else {
+            closeTut();
+          }
+        });
+      }
+
+      function openTutorialModal(startStep = 0) {
+        if (!tutorialOverlayEl) return;
+        tutorialStepIndex = Math.max(0, Math.min(TUTORIAL_STEPS.length - 1, startStep));
+        tutorialOverlayEl.classList.remove('bi-hidden');
+        renderTutorialStep();
+      }
+
       function renderVisibleUi() {
         updateStatusBadges();
         renderDpsBar();
@@ -1817,6 +2248,7 @@
           populateCraftSelect();
           renderCraftResultOnly();
         }
+        if (uiPrefs.showLost) renderLostSection();
       }
 
       // Button events
@@ -1827,17 +2259,32 @@
       });
 
       panelEl.querySelector('#bi-btn-tog-metrics').addEventListener('click', () => {
-        if (uiPrefs.showMetrics && !uiPrefs.showCraft) return;
+        if (uiPrefs.showMetrics && !uiPrefs.showCraft && !uiPrefs.showLost) return;
         uiPrefs.showMetrics = !uiPrefs.showMetrics;
         savePrefs(uiPrefs);
         renderVisibleUi();
       });
 
       panelEl.querySelector('#bi-btn-tog-craft').addEventListener('click', () => {
-        if (uiPrefs.showCraft && !uiPrefs.showMetrics) return;
+        if (uiPrefs.showCraft && !uiPrefs.showMetrics && !uiPrefs.showLost) return;
         uiPrefs.showCraft = !uiPrefs.showCraft;
         savePrefs(uiPrefs);
         renderVisibleUi();
+      });
+
+      panelEl.querySelector('#bi-btn-tog-lost')?.addEventListener('click', () => {
+        if (uiPrefs.showLost && !uiPrefs.showMetrics && !uiPrefs.showCraft) return;
+        uiPrefs.showLost = !uiPrefs.showLost;
+        savePrefs(uiPrefs);
+        renderVisibleUi();
+      });
+
+      panelEl.querySelector('#bi-btn-tutorial')?.addEventListener('click', () => openTutorialModal(0));
+      panelEl.querySelector('#bi-btn-tut-start')?.addEventListener('click', () => openTutorialModal(0));
+      panelEl.querySelector('#bi-btn-tut-skip')?.addEventListener('click', () => {
+        uiPrefs.tutorialSeen = true;
+        savePrefs(uiPrefs);
+        if (tutorialBannerEl) tutorialBannerEl.classList.add('bi-hidden');
       });
 
       panelEl.querySelector('#bi-btn-ondemand').addEventListener('click', () => {

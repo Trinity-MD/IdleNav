@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "BlockIdle - Métricas & Craft",
-  "version": "2.1.3",
-  "description": "Ponte passiva (/api/estado) + painel lateral dockado no IdleNav com métricas em tempo real e árvore recursiva de craft com 971 receitas.",
+  "version": "2.2.0",
+  "description": "Ponte passiva (/api/estado) + painel lateral dockado no IdleNav com métricas em tempo real, árvore recursiva de craft (971 receitas), lista de itens perdidos por período e tutorial interativo.",
   "content_scripts": [
     {
       "matches": ["https://blockidle.io/*"],

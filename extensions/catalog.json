@@ -4,10 +4,10 @@
     {
       "id": "blockidle-metrics-craft",
       "name": "BlockIdle - Métricas & Craft",
-      "version": "2.1.3",
+      "version": "2.2.0",
       "game": "BlockIdle",
       "author": "Trinity DS",
-      "description": "Ponte passiva (/api/estado) + painel lateral com métricas em tempo real e árvore recursiva de craft com 971 receitas.",
+      "description": "Ponte passiva (/api/estado) + painel lateral com métricas em tempo real, árvore recursiva de craft (971 receitas), lista de itens perdidos por período e tutorial interativo.",
       "matches": [
         "https://blockidle.io/*",
         "https://*.blockidle.io/*"
