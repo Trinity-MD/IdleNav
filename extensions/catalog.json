@@ -4,7 +4,7 @@
     {
       "id": "blockidle-metrics-craft",
       "name": "BlockIdle - Métricas & Craft",
-      "version": "2.3.0",
+      "version": "2.3.1",
       "game": "BlockIdle",
       "author": "Trinity DS",
       "description": "Ponte passiva (/api/estado) + HUD móvel e painel lateral com métricas em tempo real, árvore de craft amigável (971 receitas), monitor multi-sacos, itens perdidos por período e tutorial completo.",

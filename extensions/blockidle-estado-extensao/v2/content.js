@@ -776,7 +776,10 @@
   const STORAGE_LOST_HIST_PREFIX = 'bi_ext_v2_lost_hist_';
 
   function isMobileViewport() {
-    return Boolean(hasWindow && window.innerWidth <= 760);
+    if (!hasWindow) return false;
+    const zoomScale = (Number(window.__idlenavZoomPct) || 100) / 100;
+    const visualWidth = (window.innerWidth || 0) * zoomScale;
+    return visualWidth <= 760 || (window.innerWidth || 0) <= 760;
   }
 
   function makeDefaultPrefs() {
@@ -1662,7 +1665,8 @@
       position: relative;
       width: 360px;
       max-width: 96vw;
-      height: 100vh;
+      height: 100%;
+      max-height: 100%;
       background: #12151E;
       border-left: 1px solid #262D42;
       box-shadow: -6px 0 24px rgba(0,0,0,0.45);
@@ -1671,16 +1675,23 @@
       pointer-events: auto;
     }
     #bi-hud-panel.bi-hidden { display: none !important; }
+    #bi-hud-root.bi-mobile #bi-hud-panel {
+      width: 332px;
+      max-width: 88vw;
+      height: 100%;
+      max-height: 100%;
+    }
+    #bi-hud-root.bi-mobile #bi-dock-pill {
+      left: 10px;
+      right: auto;
+      bottom: 10px;
+    }
     @media (max-width: 760px) {
       #bi-hud-panel {
-        width: 88vw !important;
+        width: 88vw;
         max-width: 340px;
-        height: 62vh !important;
-        position: fixed !important;
-        bottom: 0;
-        right: 0;
-        top: auto !important;
-        border-radius: 12px 0 0 0;
+        height: 100%;
+        max-height: 100%;
       }
       #bi-dock-pill {
         left: 10px;
@@ -2109,8 +2120,23 @@
     }
   }
 
+  function syncMobileLayout() {
+    if (!rootEl || !panelEl) return;
+    const mobile = isMobileViewport();
+    rootEl.classList.toggle('bi-mobile', mobile);
+    if (mobile) {
+      const zoomScale = (Number(window.__idlenavZoomPct) || 100) / 100;
+      const visualW = Math.max(240, (window.innerWidth || 360) * zoomScale);
+      const panelW = Math.max(260, Math.min(340, Math.round(visualW * 0.86)));
+      panelEl.style.width = `${panelW}px`;
+    } else {
+      panelEl.style.width = '';
+    }
+  }
+
   function atualizarClassesVisibilidade() {
     if (!rootEl) return;
+    syncMobileLayout();
     panelEl.classList.toggle('bi-hidden', !uiPrefs.panelOpen);
     dockPillEl.classList.toggle('bi-hidden', uiPrefs.panelOpen);
     miniHudEl.classList.toggle('bi-hidden', !uiPrefs.showMiniHud);
@@ -3064,10 +3090,11 @@
     };
     const moveDragHud = (clientX, clientY) => {
       if (!dragging) return;
+      const z = Math.max(0.25, parseFloat(rootEl && rootEl.style ? rootEl.style.zoom : '') || 1);
       const maxX = Math.max(0, (window.innerWidth || 360) - dragging.w);
       const maxY = Math.max(0, (window.innerHeight || 640) - dragging.h);
-      const nx = Math.max(0, Math.min(maxX, clientX - dragging.dx));
-      const ny = Math.max(0, Math.min(maxY, clientY - dragging.dy));
+      const nx = Math.max(0, Math.min(maxX, clientX - dragging.dx)) / z;
+      const ny = Math.max(0, Math.min(maxY, clientY - dragging.dy)) / z;
       miniHudEl.style.left = `${Math.round(nx)}px`;
       miniHudEl.style.top = `${Math.round(ny)}px`;
     };
@@ -3101,6 +3128,7 @@
     }, { passive: false });
     window.addEventListener('touchend', endDragHud);
     window.addEventListener('touchcancel', endDragHud);
+    window.addEventListener('resize', syncMobileLayout);
 
     // Carrega o catalogo ao vivo da pagina (atualiza o catalogo embutido se houver novidade)
     ensureCatalogLoaded().then((ok) => {

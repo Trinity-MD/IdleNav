@@ -1220,74 +1220,82 @@
       }
 
       function computeSacksReport(estado) {
-        if (!estado || typeof estado !== 'object') return [];
-        const owned = estado.sacos && typeof estado.sacos === 'object' ? estado.sacos : {};
-        const multMap = estado.sacosN && typeof estado.sacosN === 'object' ? estado.sacosN : {};
-        const extraMap = estado.sacoExtra && typeof estado.sacoExtra === 'object' ? estado.sacoExtra : {};
-        const stored = estado.guardado && estado.guardado.saco && typeof estado.guardado.saco === 'object' ? estado.guardado.saco : {};
+        if (!estado || typeof estado !== 'object') return null;
+        const sacosOwned = estado.sacos && typeof estado.sacos === 'object' ? estado.sacos : {};
+        const sacosN = estado.sacosN && typeof estado.sacosN === 'object' ? estado.sacosN : {};
+        const sacoExtra = estado.sacoExtra && typeof estado.sacoExtra === 'object' ? estado.sacoExtra : {};
+        const storedBag = estado.guardado && estado.guardado.saco && typeof estado.guardado.saco === 'object'
+          ? estado.guardado.saco
+          : {};
+
+        const vagasMax = 9 + Math.min(18, Math.max(0, Number(estado.sacoVagasExtra) || 0));
+        let vagasUsadas = 0;
+
         const tiers = Array.isArray(catalogSackTiers) && catalogSackTiers.length ? catalogSackTiers : DEFAULT_SACK_TIERS;
         const defs = catalogSacks && typeof catalogSacks === 'object' ? catalogSacks : DEFAULT_SACKS_DEF;
 
-        const out = [];
-        for (const [themeId, def] of Object.entries(defs)) {
-          if (!def) continue;
-          const level = Math.floor(Number(owned[themeId]) || 0);
-          if (level <= 0) continue;
-          const tier = tiers[Math.min(tiers.length - 1, Math.max(0, level - 1))] || tiers[0] || { nome: 'Pequeno', capacidade: 640 };
-          const mult = Math.max(1, Math.floor(Number(multMap[themeId]) || 1));
-          const extra = Math.max(0, Math.floor(Number(extraMap[themeId]) || 0));
-          const cap = Math.max(1, Math.floor((Number(tier.capacidade) || 640) * mult + extra));
+        const sacks = [];
+        for (const key of Object.keys(sacosOwned)) {
+          const rawTier = sacosOwned[key];
+          if (rawTier === undefined || rawTier === null) continue;
+          const tierIdx = Math.max(0, Math.floor(Number(rawTier) || 0));
+          const tierDef = tiers[tierIdx] || tiers[0] || { nome: `Tier ${tierIdx + 1}`, cap: 640, encantados: false };
+          const count = Math.max(1, Math.floor(Number(sacosN[key]) || 1));
+          const extraCap = Math.max(0, Math.floor(Number(sacoExtra[key]) || 0));
+          const cap = (Number(tierDef.cap) || 640) * count + extraCap;
+          vagasUsadas += count;
 
-          const itemIds = [];
-          if (Array.isArray(def.itens)) {
-            for (const id of def.itens) {
-              if (id && !itemIds.includes(id)) itemIds.push(id);
+          const def = defs[key] || DEFAULT_SACKS_DEF[key] || { nome: `Saco ${formatIdTitle(key)}`, itens: [] };
+          const baseItems = Array.isArray(def.itens) ? def.itens.slice() : [];
+          const itemSet = new Set(baseItems);
+
+          if (tierDef.encantados) {
+            for (const baseId of baseItems) {
+              const ench = findEnchantedFor(baseId);
+              if (ench && ench.enchId && !itemSet.has(ench.enchId) && Number(storedBag[ench.enchId]) > 0) {
+                itemSet.add(ench.enchId);
+              }
             }
           }
-          if (tier.encantados && Array.isArray(def.itensEnch)) {
-            for (const id of def.itensEnch) {
-              if (id && !itemIds.includes(id)) itemIds.push(id);
-            }
-          }
 
-          let totalQty = 0;
-          let filledTypes = 0;
-          const items = [];
-          for (const itemId of itemIds) {
-            const qty = Math.max(0, Math.floor(Number(stored[itemId]) || 0));
-            totalQty += qty;
-            if (qty > 0) filledTypes++;
+          const items = Array.from(itemSet).map((itemId) => {
+            const qty = Math.max(0, Math.floor(Number(storedBag[itemId]) || 0));
             const free = Math.max(0, cap - qty);
-            const pct = Math.min(100, (qty / cap) * 100);
+            const pct = cap > 0 ? Math.min(100, (qty / cap) * 100) : 0;
             const ench = findEnchantedFor(itemId);
-            items.push({
+            let enchPossible = null;
+            if (ench && ench.ratio > 0) {
+              enchPossible = {
+                enchId: ench.enchId,
+                enchName: itemName(ench.enchId),
+                ratio: ench.ratio,
+                possible: Math.floor(qty / ench.ratio),
+                leftover: qty % ench.ratio,
+              };
+            }
+            return {
               id: itemId,
               name: itemName(itemId),
               qty,
-              capacity: cap,
+              cap,
               free,
               pct,
-              enchName: ench ? itemName(ench.enchId) : null,
-              enchRatio: ench ? ench.ratio : 0,
-              enchPossible: ench && ench.ratio > 0 ? Math.floor(qty / ench.ratio) : 0,
-              enchRem: ench && ench.ratio > 0 ? (qty % ench.ratio) : 0,
-            });
-          }
+              enchPossible,
+            };
+          });
 
-          out.push({
-            id: themeId,
-            nome: def.nome || formatIdTitle(themeId),
-            tierName: tier.nome || `Nv ${level}`,
-            mult,
+          sacks.push({
+            key,
+            name: def.nome || `Saco ${formatIdTitle(key)}`,
+            tierIdx,
+            tierName: tierDef.nome || `Tier ${tierIdx + 1}`,
+            count,
             cap,
-            totalCap: cap * itemIds.length,
-            totalQty,
-            totalFree: Math.max(0, cap * itemIds.length - totalQty),
-            filledTypes,
             items,
           });
         }
-        return out;
+
+        return { vagasUsadas, vagasMax, sacks };
       }
 
       const TUTORIAL_STEPS = [
@@ -2440,63 +2448,6 @@
         renderTutorialStep();
       }
 
-      function renderSacksCardsHtml(sacks) {
-        const selectedSet = new Set(Array.isArray(uiPrefs.selectedSacks) ? uiPrefs.selectedSacks : []);
-        const validSelected = sacks.filter((s) => selectedSet.has(s.id));
-        const activeSacks = validSelected.length > 0 ? validSelected : sacks;
-        const hideEmpty = Boolean(uiPrefs.sacksHideEmpty);
-        const searchTerm = String(uiPrefs.sacksSearch || '').trim().toLowerCase();
-
-        if (activeSacks.length === 0) {
-          return `<div class="bi-card"><div class="bi-card-title">Nenhum saco comprado nesta conta</div><div style="color:#94A3B8;">Compre seu primeiro saco no BlockIdle para acompanhar a lotação e crafts possíveis aqui.</div></div>`;
-        }
-
-        const blocks = activeSacks.map((s) => {
-          const filteredItems = s.items.filter((it) => {
-            if (hideEmpty && it.qty <= 0) return false;
-            if (searchTerm && !it.name.toLowerCase().includes(searchTerm) && !s.nome.toLowerCase().includes(searchTerm)) return false;
-            return true;
-          });
-          if (searchTerm && filteredItems.length === 0) return '';
-
-          const cardsHtml = filteredItems.map((it) => {
-            const pctStr = it.pct.toFixed(1).replace('.', ',');
-            const fillColor = it.pct >= 98 ? '#EF4444' : (it.pct >= 80 ? '#FBBF24' : '#34D399');
-            const enchLine = it.enchName && it.enchPossible > 0
-              ? `<div class="bi-sack-ench">⚒️ ${escapeHtml(it.enchName)} possível: <b>${fmtInt(it.enchPossible)}</b> <span style="color:#64748B;">(${fmtInt(it.enchRatio)}/craft · sobra ${fmtInt(it.enchRem)})</span></div>`
-              : '';
-            return `
-              <div class="bi-sack-item">
-                <div class="bi-sack-item-top">
-                  <span style="color:#E2E8F0; font-weight:600;">${escapeHtml(it.name)}</span>
-                  <b style="color:#38BDF8;">${fmtInt(it.qty)}</b>
-                </div>
-                <div class="bi-sack-item-mid">
-                  <span>${fmtInt(it.qty)} / ${fmtInt(it.capacity)}</span>
-                  <span style="color:${fillColor}; font-weight:700;">${pctStr}%</span>
-                </div>
-                <div class="bi-sack-bar-bg"><div class="bi-sack-bar-fill" style="width:${it.pct.toFixed(1)}%; background:${fillColor};"></div></div>
-                <div class="bi-sack-item-foot">${it.free > 0 ? `${fmtInt(it.free)} espaços livres` : 'Saco cheio!'}</div>
-                ${enchLine}
-              </div>
-            `;
-          }).join('');
-
-          const multNote = s.mult > 1 ? ` · ×${s.mult}` : '';
-          return `
-            <div class="bi-sack-card">
-              <div class="bi-sack-card-head">
-                <span class="bi-sack-card-title">${escapeHtml(s.nome)} <span style="font-size:10px; color:#94A3B8; font-weight:400;">(${escapeHtml(s.tierName)}${multNote})</span></span>
-                <span class="bi-sack-card-sub">${fmtInt(s.totalQty)} itens · ${s.filledTypes}/${s.items.length} tipos</span>
-              </div>
-              <div class="bi-sack-grid">${cardsHtml || '<div style="color:#64748B; font-size:11px;">Nenhum item visível neste saco com os filtros atuais.</div>'}</div>
-            </div>
-          `;
-        }).filter(Boolean).join('');
-
-        return blocks || `<div class="bi-card"><div style="color:#94A3B8;">Nenhum item encontrado para "${escapeHtml(searchTerm)}".</div></div>`;
-      }
-
       function renderSacksSection() {
         if (!sacksBodyEl || !uiPrefs.showSacks) return;
         const est = getActiveRecord()?.parsed || null;
@@ -2505,57 +2456,126 @@
           return;
         }
 
-        const sacks = computeSacksReport(est);
-        const selectedSet = new Set(Array.isArray(uiPrefs.selectedSacks) ? uiPrefs.selectedSacks : []);
-        const activeIds = new Set(sacks.filter((s) => selectedSet.has(s.id)).map((s) => s.id));
-        const allSelected = activeIds.size === 0 || activeIds.size === sacks.length;
+        const activeElId = document.activeElement ? document.activeElement.id : '';
+        const prevSelStart = activeElId === 'bi-sacks-search' ? document.activeElement.selectionStart : null;
+        const prevSelEnd = activeElId === 'bi-sacks-search' ? document.activeElement.selectionEnd : null;
 
-        const filterPills = sacks.map((s) => {
-          const act = !allSelected && activeIds.has(s.id) ? 'active' : '';
-          return `<button type="button" class="bi-cat-pill ${act}" data-sack-pick="${escapeHtml(s.id)}" title="${escapeHtml(s.tierName)} · ${fmtInt(s.cap)}/item">${escapeHtml(s.nome)} (${s.filledTypes}/${s.items.length})</button>`;
+        const report = computeSacksReport(est);
+        if (!report || report.sacks.length === 0) {
+          sacksBodyEl.innerHTML = `<div class="bi-card"><div class="bi-card-title">Nenhum saco detectado</div><div class="bi-kpi-sub">Esta conta ainda não possui sacos equipados em <code>estado.sacos</code>.</div></div>`;
+          return;
+        }
+
+        const validKeys = new Set(report.sacks.map((s) => s.key));
+        const selectedSet = new Set((uiPrefs.selectedSacks || []).filter((k) => validKeys.has(k)));
+        const showingAll = selectedSet.size === 0;
+
+        const chipsHtml = [
+          `<button type="button" class="bi-cat-pill ${showingAll ? 'active' : ''}" data-sack-key="__all__">Todos (${report.sacks.length})</button>`,
+          ...report.sacks.map((s) => {
+            const active = selectedSet.has(s.key);
+            const shortName = s.name.replace(/^Saco d[oa]s?\s+/i, '').replace(/^Saco de\s+/i, '');
+            return `<button type="button" class="bi-cat-pill ${active ? 'active' : ''}" data-sack-key="${escapeHtml(s.key)}">${escapeHtml(shortName)}</button>`;
+          }),
+        ].join('');
+
+        const q = normText(uiPrefs.sacksSearch || '').trim();
+        const visibleSacks = report.sacks.filter((s) => showingAll || selectedSet.has(s.key));
+
+        const groupsHtml = visibleSacks.map((s) => {
+          const itemsFiltered = s.items.filter((it) => {
+            if (uiPrefs.sacksHideEmpty && it.qty <= 0) return false;
+            if (q && !normText(it.name).includes(q) && !normText(it.id).includes(q)) return false;
+            return true;
+          });
+
+          const itemsCards = itemsFiltered.map((it) => {
+            const pctTxt = `${it.pct.toFixed(1).replace('.', ',')}%`;
+            const fillClass = it.pct >= 98 ? 'full' : (it.pct >= 75 ? 'warn' : '');
+            const pctColor = it.pct >= 98 ? '#F87171' : (it.pct >= 75 ? '#FBBF24' : '#4ADE80');
+            const freeTxt = it.free > 0 ? `${fmtInt(it.free)} espaços livres` : '⚠️ Saco cheio!';
+            const enchHtml = it.enchPossible && it.enchPossible.possible > 0
+              ? `<div class="bi-sack-ench">${escapeHtml(it.enchPossible.enchName)} possível: <b>${fmtInt(it.enchPossible.possible)}</b> <span style="color:#94A3B8; font-weight:400;">(sobram ${fmtInt(it.enchPossible.leftover)})</span></div>`
+              : '';
+            return `
+              <div class="bi-sack-item">
+                <div class="bi-sack-top">
+                  <span class="bi-sack-name" title="${escapeHtml(it.name)}">${escapeHtml(it.name)}</span>
+                  <span class="bi-sack-qty">${fmtInt(it.qty)}</span>
+                </div>
+                <div class="bi-sack-ratio">
+                  <span>${fmtInt(it.qty)} / ${fmtInt(it.cap)}</span>
+                  <b style="color:${pctColor};">${pctTxt}</b>
+                </div>
+                <div class="bi-sack-bar"><div class="bi-sack-fill ${fillClass}" style="width:${it.pct.toFixed(1)}%;"></div></div>
+                <div class="bi-sack-free">${freeTxt}</div>
+                ${enchHtml}
+              </div>
+            `;
+          }).join('');
+
+          const multTag = s.count > 1 ? `${s.count}× ` : '';
+          return `
+            <div class="bi-sack-group">
+              <div class="bi-sack-head">
+                <span class="bi-sack-title">${escapeHtml(s.name)}</span>
+                <span class="bi-sack-meta">${multTag}${escapeHtml(s.tierName)} · Cap. ${fmtInt(s.cap)}</span>
+              </div>
+              ${itemsCards ? `<div class="bi-sack-grid">${itemsCards}</div>` : `<div class="bi-kpi-sub">Nenhum item neste filtro.</div>`}
+            </div>
+          `;
         }).join('');
 
         sacksBodyEl.innerHTML = `
-          ${sacks.length > 0 ? `
-            <div class="bi-sack-filter-bar">
-              <button type="button" class="bi-cat-pill ${allSelected ? 'active' : ''}" data-sack-pick="all">Todos (${sacks.length})</button>
-              ${filterPills}
-            </div>
-            <div class="bi-row" style="margin-bottom:6px;">
-              <input id="bi-sacks-search" class="bi-input" type="text" placeholder="Filtrar item nos sacos..." value="${escapeHtml(uiPrefs.sacksSearch || '')}" />
-              <button type="button" id="bi-sacks-hide-empty" class="bi-chip ${uiPrefs.sacksHideEmpty ? 'active' : ''}" title="Ocultar itens zerados">Só c/ itens</button>
-            </div>
-          ` : ''}
-          <div id="bi-sacks-list">${renderSacksCardsHtml(sacks)}</div>
+          <div class="bi-row" style="justify-content:space-between; margin-bottom:4px;">
+            <span style="font-size:10px; color:#94A3B8;">Vagas de saco: <b style="color:#E2E8F0;">${report.vagasUsadas}/${report.vagasMax}</b> · Clique para multi-selecionar</span>
+            <label style="display:inline-flex; align-items:center; gap:3px; font-size:10px; color:#94A3B8; cursor:pointer;">
+              <input type="checkbox" id="bi-sacks-hide-empty" ${uiPrefs.sacksHideEmpty ? 'checked' : ''} /> Só c/ itens
+            </label>
+          </div>
+          <div class="bi-cat-bar" style="margin-top:2px;">${chipsHtml}</div>
+          <div class="bi-row" style="margin-bottom:7px;">
+            <input id="bi-sacks-search" class="bi-input" type="text" placeholder="Filtrar item nos sacos (ex: couro, batata...)" value="${escapeHtml(uiPrefs.sacksSearch || '')}" />
+          </div>
+          ${groupsHtml}
         `;
 
-        sacksBodyEl.querySelectorAll('[data-sack-pick]').forEach((btn) => {
+        if (activeElId === 'bi-sacks-search') {
+          const inp = sacksBodyEl.querySelector('#bi-sacks-search');
+          if (inp) {
+            inp.focus();
+            if (prevSelStart !== null && prevSelEnd !== null) {
+              try { inp.setSelectionRange(prevSelStart, prevSelEnd); } catch (_) {}
+            }
+          }
+        }
+
+        sacksBodyEl.querySelectorAll('[data-sack-key]').forEach((btn) => {
           btn.addEventListener('click', () => {
-            const pick = btn.dataset.sackPick;
-            if (pick === 'all') {
+            const key = btn.dataset.sackKey;
+            if (key === '__all__') {
               uiPrefs.selectedSacks = [];
             } else {
-              const cur = new Set(Array.isArray(uiPrefs.selectedSacks) ? uiPrefs.selectedSacks : []);
-              if (cur.has(pick)) cur.delete(pick);
-              else cur.add(pick);
-              uiPrefs.selectedSacks = [...cur].filter((id) => sacks.some((s) => s.id === id));
+              const next = new Set(uiPrefs.selectedSacks || []);
+              if (next.has(key)) next.delete(key);
+              else next.add(key);
+              uiPrefs.selectedSacks = Array.from(next);
             }
             savePrefs(uiPrefs);
             renderSacksSection();
           });
         });
 
-        sacksBodyEl.querySelector('#bi-sacks-hide-empty')?.addEventListener('click', () => {
-          uiPrefs.sacksHideEmpty = !uiPrefs.sacksHideEmpty;
+        sacksBodyEl.querySelector('#bi-sacks-hide-empty')?.addEventListener('change', (ev) => {
+          uiPrefs.sacksHideEmpty = ev.target.checked;
           savePrefs(uiPrefs);
           renderSacksSection();
         });
 
-        sacksBodyEl.querySelector('#bi-sacks-search')?.addEventListener('input', (e) => {
-          uiPrefs.sacksSearch = e.target.value || '';
+        sacksBodyEl.querySelector('#bi-sacks-search')?.addEventListener('input', (ev) => {
+          uiPrefs.sacksSearch = ev.target.value;
           savePrefs(uiPrefs);
-          const listEl = sacksBodyEl.querySelector('#bi-sacks-list');
-          if (listEl) listEl.innerHTML = renderSacksCardsHtml(sacks);
+          renderSacksSection();
         });
       }
 
