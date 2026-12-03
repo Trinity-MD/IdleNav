@@ -199,6 +199,10 @@ pub enum UiAction {
     ToggleInspector,
     ToggleGamePanel,
     SwitchInspectorTab(InspectorTab),
+    RefreshExtensionCatalog,
+    InstallCatalogExtension(String),
+    ToggleCatalogPlugin(String),
+    RemoveCatalogPlugin(String),
     AddExtensionFolder,
     RemoveExtension(String),
     OpenExtensionPage {

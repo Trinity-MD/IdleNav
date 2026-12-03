@@ -38,25 +38,15 @@ if (-not (Test-Path $DllPath)) { throw "Missing $DllPath" }
 
 $DistDir = Join-Path $RepoRoot "dist"
 $StageDir = Join-Path $DistDir "stage"
-$ExtDestDir = Join-Path $StageDir "extensions\blockidle-estado-extensao"
-$ExtSrcDir = Join-Path $RepoRoot "extensions\blockidle-estado-extensao\v2"
 
 if (Test-Path $StageDir) {
     Remove-Item $StageDir -Recurse -Force
 }
-New-Item -ItemType Directory -Path $ExtDestDir -Force | Out-Null
+New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
 
 Copy-Item $ExePath (Join-Path $StageDir "idlenav.exe") -Force
 Copy-Item $DllPath (Join-Path $StageDir "WebView2Loader.dll") -Force
 Copy-Item (Join-Path $RepoRoot "LICENSE") (Join-Path $StageDir "LICENSE") -Force
-
-foreach ($extFile in @("manifest.json", "content.js", "catalog_fallback.js", "README.md")) {
-    $srcFile = Join-Path $ExtSrcDir $extFile
-    if (-not (Test-Path $srcFile)) {
-        throw "Missing extension asset: $srcFile"
-    }
-    Copy-Item $srcFile (Join-Path $ExtDestDir $extFile) -Force
-}
 
 $ZipName = "IdleNav-Portable-v$Version.zip"
 $ZipPath = Join-Path $DistDir $ZipName

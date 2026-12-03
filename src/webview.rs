@@ -49,6 +49,7 @@ use windows_core::{Interface, PCWSTR, PWSTR};
 use crate::config::{
     app_data_dir, ensure_app_dirs, parse_extension_manifest, webview_data_dir, ExtensionConfig,
 };
+use crate::extensions_catalog::PANEL_EMPTY_HTML;
 use crate::monitor::{WebViewProcInfo, WebViewProcKind, WebViewProcessSnapshot};
 use crate::state::LoadedExtensionInfo;
 use crate::ui::layout::Rect;
@@ -69,9 +70,6 @@ const DARK_BG_WEBVIEW: COREWEBVIEW2_COLOR = COREWEBVIEW2_COLOR {
 };
 
 const KEEP_ALIVE_SCRIPT: &str = include_str!("keep_alive.js");
-const PANEL_HTML: &str = include_str!("blockidle_panel.html");
-const PANEL_CATALOG_JS: &str =
-    include_str!("../extensions/blockidle-estado-extensao/v2/catalog_fallback.js");
 
 static REGISTER_CLASSES_ONCE: Once = Once::new();
 
@@ -1194,6 +1192,15 @@ impl WebViewManager {
         }
     }
 
+    pub fn reload_game_panel(&self) {
+        let wv_opt = self.panel_webview.borrow().clone();
+        if let Some(wv) = wv_opt {
+            unsafe {
+                let _ = wv.Reload();
+            }
+        }
+    }
+
     pub fn post_game_panel_message(&self, json_payload: &str) {
         if !self.panel_ready.get() {
             return;
@@ -1268,10 +1275,8 @@ impl WebViewManager {
         if std::fs::create_dir_all(&panel_dir).is_err() {
             return;
         }
-        if std::fs::write(panel_dir.join("panel.html"), PANEL_HTML).is_err() {
-            return;
-        }
-        if std::fs::write(panel_dir.join("catalog_fallback.js"), PANEL_CATALOG_JS).is_err() {
+        let panel_html_path = panel_dir.join("panel.html");
+        if !panel_html_path.is_file() && std::fs::write(&panel_html_path, PANEL_EMPTY_HTML).is_err() {
             return;
         }
 

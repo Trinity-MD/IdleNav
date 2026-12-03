@@ -755,15 +755,17 @@ impl AppConfig {
             },
             Err(_) => Self::default(),
         };
-        cfg.ensure_bundled_extensions();
+        cfg.extensions.retain(|e| Path::new(&e.path).exists());
         cfg
     }
 
+    #[allow(dead_code)]
     pub fn ensure_bundled_extensions(&mut self) -> bool {
         let candidates = discover_bundled_extensions();
         self.register_bundled_extensions_from(&candidates)
     }
 
+    #[allow(dead_code)]
     pub fn register_bundled_extensions_from(&mut self, candidates: &[PathBuf]) -> bool {
         let mut added = false;
         for cand in candidates {
@@ -865,6 +867,7 @@ fn normalize_ext_path(path: &Path) -> String {
 }
 
 /// Discovers bundled extensions packaged alongside `idlenav.exe` (or in the repo during `cargo run`).
+#[allow(dead_code)]
 pub fn discover_bundled_extensions() -> Vec<PathBuf> {
     let mut found = Vec::new();
     let Some(exe_dir) = std::env::current_exe()

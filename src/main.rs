@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod extensions_catalog;
 mod monitor;
 mod state;
 mod tray;
@@ -13,6 +14,12 @@ use config::{
     parse_extension_manifest, step_fps, step_zoom, AccountConfig, AppConfig, ExtensionConfig,
     LayoutMode, PerformanceProfile, StaticFrameScope,
 };
+use extensions_catalog::{
+    load_catalog_cache, load_registry, save_registry, spawn_install_or_update,
+    spawn_refresh_catalog, sync_catalog_plugins_into_config, sync_desktop_panel_from_installed,
+    CatalogEvent, CatalogUiState, WM_APP_CATALOG_EVENT,
+};
+use std::sync::mpsc;
 use monitor::{ProcessMonitor, WebViewProcessSnapshot};
 use state::{
     AccountRuntime, AccountStatus, GlobalTelemetry, InspectorTab, TelemetrySample, UiAction,
@@ -222,6 +229,9 @@ struct AppState {
     last_auto_opt_by_acc: HashMap<String, Instant>,
     account_last_estado: HashMap<String, String>,
     latest_live_catalog: Option<String>,
+    catalog_state: CatalogUiState,
+    catalog_tx: mpsc::Sender<CatalogEvent>,
+    catalog_rx: mpsc::Receiver<CatalogEvent>,
     force_exit: bool,
     mouse_tracked: bool,
     startup_accounts_started: bool,
@@ -229,7 +239,23 @@ struct AppState {
 }
 
 impl AppState {
-    fn new(hwnd: HWND, config: AppConfig, ui: UiRenderer) -> Self {
+    fn new(hwnd: HWND, mut config: AppConfig, ui: UiRenderer) -> Self {
+        let initial_installed = load_registry();
+        let initial_catalog = load_catalog_cache();
+        sync_catalog_plugins_into_config(&initial_installed, &mut config.extensions);
+        sync_desktop_panel_from_installed(&initial_installed);
+
+        let (catalog_tx, catalog_rx) = mpsc::channel();
+        let catalog_state = CatalogUiState {
+            loading: true,
+            busy_id: None,
+            catalog: initial_catalog,
+            installed: initial_installed,
+            status_message: None,
+            last_error: None,
+        };
+        spawn_refresh_catalog(hwnd, catalog_tx.clone());
+
         let accounts: Vec<AccountRuntime> = config
             .accounts
             .iter()
@@ -277,6 +303,9 @@ impl AppState {
             last_auto_opt_by_acc: HashMap::new(),
             account_last_estado: HashMap::new(),
             latest_live_catalog: None,
+            catalog_state,
+            catalog_tx,
+            catalog_rx,
             force_exit: false,
             mouse_tracked: false,
             startup_accounts_started: false,
@@ -1075,7 +1104,121 @@ impl AppState {
             UiAction::SwitchInspectorTab(tab) => {
                 self.inspector_tab = tab;
                 self.ui.reset_inspector_scroll();
+                if tab == InspectorTab::Extensions
+                    && self.catalog_state.catalog.is_empty()
+                    && !self.catalog_state.loading
+                {
+                    self.catalog_state.loading = true;
+                    self.catalog_state.last_error = None;
+                    spawn_refresh_catalog(self.hwnd, self.catalog_tx.clone());
+                }
                 self.invalidate();
+            }
+            UiAction::RefreshExtensionCatalog => {
+                if !self.catalog_state.loading {
+                    self.catalog_state.loading = true;
+                    self.catalog_state.last_error = None;
+                    self.catalog_state.status_message = None;
+                    spawn_refresh_catalog(self.hwnd, self.catalog_tx.clone());
+                    self.invalidate();
+                }
+            }
+            UiAction::InstallCatalogExtension(id) => {
+                if self.catalog_state.busy_id.is_some() {
+                    return;
+                }
+                if let Some(entry) = self
+                    .catalog_state
+                    .catalog
+                    .iter()
+                    .find(|c| c.id == id)
+                    .cloned()
+                {
+                    let existing = self.catalog_state.installed_by_id(&id);
+                    let is_update = existing.is_some();
+                    let preserve_enabled = existing.map(|p| p.enabled).unwrap_or(true);
+                    self.catalog_state.busy_id = Some(id);
+                    self.catalog_state.last_error = None;
+                    self.catalog_state.status_message = Some(format!(
+                        "Baixando {} v{}...",
+                        entry.name, entry.version
+                    ));
+                    spawn_install_or_update(
+                        self.hwnd,
+                        self.catalog_tx.clone(),
+                        entry,
+                        is_update,
+                        preserve_enabled,
+                    );
+                    self.invalidate();
+                }
+            }
+            UiAction::ToggleCatalogPlugin(id) => {
+                let mut changed_folder: Option<(String, bool, String)> = None;
+                for p in &mut self.catalog_state.installed {
+                    if p.id == id {
+                        p.enabled = !p.enabled;
+                        changed_folder = Some((p.folder_path.clone(), p.enabled, p.name.clone()));
+                        break;
+                    }
+                }
+                if let Some((folder_path, now_enabled, name)) = changed_folder {
+                    let _ = save_registry(&self.catalog_state.installed);
+                    sync_catalog_plugins_into_config(
+                        &self.catalog_state.installed,
+                        &mut self.config.extensions,
+                    );
+                    self.save_config();
+                    self.webview
+                        .set_configured_extensions(self.config.extensions.clone());
+                    if now_enabled {
+                        self.webview.add_extension_to_active_profiles(&ExtensionConfig {
+                            path: folder_path,
+                            enabled: true,
+                            cached_name: Some(name.clone()),
+                            cached_popup: None,
+                            cached_options: None,
+                        });
+                        self.catalog_state.status_message = Some(format!("{name} ativada."));
+                    } else {
+                        for acc in &mut self.accounts {
+                            acc.loaded_extensions.retain(|e| e.path != folder_path);
+                        }
+                        self.webview.remove_extension_from_active_profiles(&folder_path);
+                        self.catalog_state.status_message = Some(format!("{name} desativada."));
+                    }
+                    sync_desktop_panel_from_installed(&self.catalog_state.installed);
+                    self.webview.reload_game_panel();
+                    self.reload_all_active_accounts();
+                    self.invalidate();
+                }
+            }
+            UiAction::RemoveCatalogPlugin(id) => {
+                if let Some(pos) = self.catalog_state.installed.iter().position(|p| p.id == id) {
+                    let removed = self.catalog_state.installed.remove(pos);
+                    for acc in &mut self.accounts {
+                        acc.loaded_extensions
+                            .retain(|e| e.path != removed.folder_path);
+                    }
+                    self.webview
+                        .remove_extension_from_active_profiles(&removed.folder_path);
+                    let _ = std::fs::remove_dir_all(&removed.folder_path);
+                    let _ = save_registry(&self.catalog_state.installed);
+                    sync_catalog_plugins_into_config(
+                        &self.catalog_state.installed,
+                        &mut self.config.extensions,
+                    );
+                    self.save_config();
+                    self.webview
+                        .set_configured_extensions(self.config.extensions.clone());
+                    sync_desktop_panel_from_installed(&self.catalog_state.installed);
+                    self.webview.reload_game_panel();
+                    self.reload_all_active_accounts();
+                    self.catalog_state.last_error = None;
+                    self.catalog_state.status_message =
+                        Some(format!("{} desinstalada.", removed.name));
+                    self.invalidate();
+                }
             }
             UiAction::AddExtensionFolder => {
                 if let Some(folder) = pick_extension_folder(self.hwnd) {
@@ -1490,18 +1633,7 @@ impl AppState {
                 }
             }
             UiAction::GlobalReloadAll => {
-                let ids: Vec<String> = self
-                    .accounts
-                    .iter()
-                    .filter(|a| a.status == AccountStatus::Online)
-                    .map(|a| a.config.id.clone())
-                    .collect();
-                for id in ids {
-                    self.webview.reload_account(&id);
-                    if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == id) {
-                        acc.push_history("Recarga global disparada");
-                    }
-                }
+                self.reload_all_active_accounts();
                 self.invalidate();
             }
             UiAction::MinimizeToTray => {
@@ -1510,6 +1642,99 @@ impl AppState {
                 self.sync_account_perf_policies();
             }
         }
+    }
+
+    fn reload_all_active_accounts(&mut self) {
+        let ids: Vec<String> = self
+            .accounts
+            .iter()
+            .filter(|a| a.status == AccountStatus::Online)
+            .map(|a| a.config.id.clone())
+            .collect();
+        for id in ids {
+            self.webview.reload_account(&id);
+            if let Some(acc) = self.accounts.iter_mut().find(|a| a.config.id == id) {
+                acc.push_history("Recarga global disparada");
+            }
+        }
+    }
+
+    fn handle_catalog_events(&mut self) {
+        while let Ok(ev) = self.catalog_rx.try_recv() {
+            match ev {
+                CatalogEvent::CatalogLoaded(res) => {
+                    self.catalog_state.loading = false;
+                    match res {
+                        Ok(list) => {
+                            self.catalog_state.catalog = list;
+                            self.catalog_state.last_error = None;
+                        }
+                        Err(err) => {
+                            self.catalog_state.last_error = Some(err);
+                        }
+                    }
+                }
+                CatalogEvent::PluginInstalled {
+                    plugin_id,
+                    is_update,
+                    result,
+                } => {
+                    self.catalog_state.busy_id = None;
+                    match result {
+                        Ok(plugin) => {
+                            for acc in &mut self.accounts {
+                                acc.loaded_extensions
+                                    .retain(|e| e.path != plugin.folder_path);
+                            }
+                            self.webview
+                                .remove_extension_from_active_profiles(&plugin.folder_path);
+                            self.catalog_state
+                                .installed
+                                .retain(|p| p.id != plugin_id);
+                            let folder = plugin.folder_path.clone();
+                            let enabled = plugin.enabled;
+                            let name = plugin.name.clone();
+                            let version = plugin.version.clone();
+                            self.catalog_state.installed.push(plugin);
+                            self.catalog_state
+                                .installed
+                                .sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+                            let _ = save_registry(&self.catalog_state.installed);
+                            sync_catalog_plugins_into_config(
+                                &self.catalog_state.installed,
+                                &mut self.config.extensions,
+                            );
+                            self.save_config();
+                            self.webview
+                                .set_configured_extensions(self.config.extensions.clone());
+                            if enabled {
+                                self.webview.add_extension_to_active_profiles(&ExtensionConfig {
+                                    path: folder,
+                                    enabled: true,
+                                    cached_name: Some(name.clone()),
+                                    cached_popup: None,
+                                    cached_options: None,
+                                });
+                            }
+                            sync_desktop_panel_from_installed(&self.catalog_state.installed);
+                            self.webview.reload_game_panel();
+                            self.reload_all_active_accounts();
+                            self.catalog_state.last_error = None;
+                            self.catalog_state.status_message = Some(if is_update {
+                                format!("{name} atualizada para v{version}!")
+                            } else {
+                                format!("{name} v{version} instalada!")
+                            });
+                        }
+                        Err(err) => {
+                            self.catalog_state.status_message = None;
+                            self.catalog_state.last_error = Some(err);
+                        }
+                    }
+                }
+            }
+        }
+        self.invalidate();
     }
 
     fn on_timer(&mut self) {
@@ -1749,6 +1974,7 @@ unsafe extern "system" fn main_wnd_proc(
                 &state.current_layout,
                 &state.config,
                 state.inspector_tab,
+                &state.catalog_state,
                 &state.global_telemetry,
                 &state.global_samples,
                 state.engine_restart_needed,
@@ -1879,6 +2105,10 @@ unsafe extern "system" fn main_wnd_proc(
         }
         WM_APP_WEBVIEW_EVENT => {
             state.handle_webview_events();
+            LRESULT(0)
+        }
+        WM_APP_CATALOG_EVENT => {
+            state.handle_catalog_events();
             LRESULT(0)
         }
         WM_APP_ACTIVATE_EXISTING => {

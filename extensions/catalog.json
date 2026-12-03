@@ -17,7 +17,8 @@
       "scripts": [
         "blockidle-estado-extensao/v2/catalog_fallback.js",
         "blockidle-estado-extensao/v2/content.js"
-      ]
+      ],
+      "desktopPanel": "blockidle-estado-extensao/v2/panel.html"
     }
   ]
 }

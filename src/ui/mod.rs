@@ -4,6 +4,7 @@ pub mod layout;
 use crate::config::{
     format_static_frame, AppConfig, LayoutMode, PerformanceProfile, StaticFrameScope,
 };
+use crate::extensions_catalog::{is_catalog_managed_path, CatalogUiState};
 use crate::state::{
     AccountRuntime, AccountStatus, GlobalTelemetry, InspectorTab, LoadedExtensionInfo,
     TelemetrySample, UiAction,
@@ -129,6 +130,7 @@ impl PaletteBrushes {
 
 struct TextFormats {
     f11_reg: IDWriteTextFormat,
+    f11_reg_wrap: IDWriteTextFormat,
     f11_reg_right: IDWriteTextFormat,
     f11_semi: IDWriteTextFormat,
     f11_semi_center: IDWriteTextFormat,
@@ -188,6 +190,7 @@ impl TextFormats {
     fn new(dw: &IDWriteFactory) -> windows_core::Result<Self> {
         Ok(Self {
             f11_reg: Self::create_fmt(dw, 11.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, false)?,
+            f11_reg_wrap: Self::create_fmt(dw, 11.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true)?,
             f11_reg_right: Self::create_fmt(dw, 11.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, false)?,
             f11_semi: Self::create_fmt(dw, 11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false)?,
             f11_semi_center: Self::create_fmt(dw, 11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false)?,
@@ -401,6 +404,7 @@ impl UiRenderer {
         layout: &AppLayout,
         config: &AppConfig,
         inspector_tab: InspectorTab,
+        catalog: &CatalogUiState,
         global: &GlobalTelemetry,
         global_samples: &VecDeque<TelemetrySample>,
         engine_restart_needed: bool,
@@ -449,6 +453,7 @@ impl UiRenderer {
                 layout.inspector_rect,
                 config,
                 inspector_tab,
+                catalog,
                 global,
                 global_samples,
                 engine_restart_needed,
@@ -529,11 +534,11 @@ impl UiRenderer {
                 "Mostrar/ocultar painel inspetor (Ctrl+I)",
             ),
             (
-                "BlockIdle",
-                62,
+                "Painel Ext",
+                64,
                 UiAction::ToggleGamePanel,
                 config.game_panel_visible,
-                "Mostrar/ocultar painel BlockIdle (Ctrl+M)",
+                "Mostrar/ocultar painel da extensão ativa (Ctrl+M)",
             ),
             (
                 "Contas",
@@ -1195,6 +1200,7 @@ impl UiRenderer {
         rect: Rect,
         config: &AppConfig,
         inspector_tab: InspectorTab,
+        catalog: &CatalogUiState,
         global: &GlobalTelemetry,
         global_samples: &VecDeque<TelemetrySample>,
         engine_restart_needed: bool,
@@ -1259,6 +1265,12 @@ impl UiRenderer {
         );
 
         // 3 clear tabs: Conta | Desempenho | Extensões
+        let updates_n = catalog.updates_available_count();
+        let ext_tab_label = if updates_n > 0 {
+            format!("Extensões ({updates_n})")
+        } else {
+            "Extensões".to_string()
+        };
         let tab_y = rect.y + 44 + total_h + 8;
         let tab_items: [(&str, UiAction, bool, &str); 3] = [
             (
@@ -1274,10 +1286,10 @@ impl UiRenderer {
                 "Perfis, FPS, 144p..1080p, Frame Estático, Som, Motor WebView2 e UI",
             ),
             (
-                "Extensões",
+                &ext_tab_label,
                 UiAction::SwitchInspectorTab(InspectorTab::Extensions),
                 inspector_tab == InspectorTab::Extensions,
-                "Gerenciar extensões unpacked",
+                "Catálogo online (GitHub) e extensões unpacked",
             ),
         ];
         self.draw_button_row(inner_x, tab_y, inner_w, 24, 4, &tab_items);
@@ -1321,26 +1333,15 @@ impl UiRenderer {
                 start_y,
                 inner_w,
             ),
-            InspectorTab::Extensions => {
-                if let Some(acc) = selected_acc {
-                    self.draw_inspector_extensions(
-                        accounts,
-                        acc,
-                        inner_x,
-                        start_y,
-                        inner_w,
-                        body_bottom,
-                    )
-                } else {
-                    self.draw_text(
-                        "Selecione uma conta para abrir popups/opções das extensões no perfil dela.",
-                        Rect::new(inner_x + 8, body_top + 24, inner_w - 16, 60),
-                        &self.formats.f12_reg_center_wrap,
-                        &self.brushes.text_muted,
-                    );
-                    start_y + 84
-                }
-            }
+            InspectorTab::Extensions => self.draw_inspector_extensions(
+                accounts,
+                selected_acc,
+                catalog,
+                inner_x,
+                start_y,
+                inner_w,
+                body_bottom,
+            ),
         };
 
         let content_h = (end_y - start_y).max(0);
@@ -2159,33 +2160,351 @@ impl UiRenderer {
         y + 32
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_inspector_extensions(
         &mut self,
         accounts: &[AccountRuntime],
-        acc: &AccountRuntime,
+        selected_acc: Option<&AccountRuntime>,
+        catalog: &CatalogUiState,
         x: i32,
         mut y: i32,
         w: i32,
         _bottom: i32,
     ) -> i32 {
-        let add_btn = Rect::new(x, y, w, 28);
+        let refresh_btn = Rect::new(x, y, w, 28);
+        let refresh_hovered = if catalog.loading {
+            false
+        } else {
+            self.push_zone(
+                refresh_btn,
+                UiAction::RefreshExtensionCatalog,
+                "Buscar catálogo e atualizações no GitHub",
+            )
+        };
+        let refresh_lbl = if catalog.loading {
+            "Buscando catálogo no GitHub..."
+        } else {
+            "↻ Atualizar Catálogo (GitHub)"
+        };
+        self.draw_button(
+            refresh_btn,
+            refresh_lbl,
+            &self.formats.f12_semi_center,
+            true,
+            refresh_hovered,
+            catalog.loading,
+        );
+        y += 34;
+
+        if let Some(err) = &catalog.last_error {
+            let banner = Rect::new(x, y, w, 34);
+            self.fill_rounded(banner, 5.0, &self.brushes.red_soft);
+            self.stroke_rounded(banner, 5.0, &self.brushes.red, 1.0);
+            self.draw_text(
+                err,
+                Rect::new(banner.x + 8, banner.y + 4, banner.w - 16, banner.h - 8),
+                &self.formats.f11_reg_wrap,
+                &self.brushes.red,
+            );
+            y += 40;
+        } else if let Some(msg) = &catalog.status_message {
+            let banner = Rect::new(x, y, w, 28);
+            self.fill_rounded(banner, 5.0, &self.brushes.blue_fill);
+            self.stroke_rounded(banner, 5.0, &self.brushes.blue, 1.0);
+            self.draw_text(
+                msg,
+                Rect::new(banner.x + 8, banner.y + 2, banner.w - 16, banner.h - 4),
+                &self.formats.f11_semi,
+                &self.brushes.text_primary,
+            );
+            y += 34;
+        }
+
+        // 1. Instaladas do Catálogo
+        self.draw_text(
+            &format!("INSTALADAS ({})", catalog.installed.len()),
+            Rect::new(x, y, w, 16),
+            &self.formats.f11_semi,
+            &self.brushes.blue,
+        );
+        y += 20;
+
+        if catalog.installed.is_empty() {
+            self.draw_text(
+                "Nenhuma extensão do catálogo instalada ainda.",
+                Rect::new(x, y, w, 18),
+                &self.formats.f11_reg,
+                &self.brushes.text_muted,
+            );
+            y += 24;
+        } else {
+            for plugin in &catalog.installed {
+                let update_opt = catalog.available_update_for(&plugin.id);
+                let is_busy = catalog.busy_id.as_deref() == Some(plugin.id.as_str());
+                let card_h = if update_opt.is_some() { 82 } else { 52 };
+                let card = Rect::new(x, y, w, card_h);
+                self.fill_rounded(card, 6.0, &self.brushes.card_bg);
+                self.stroke_rounded(
+                    card,
+                    6.0,
+                    if plugin.enabled {
+                        &self.brushes.indigo
+                    } else {
+                        &self.brushes.border
+                    },
+                    1.0,
+                );
+
+                self.draw_text(
+                    &format!("{}  v{}", plugin.name, plugin.version),
+                    Rect::new(card.x + 8, card.y + 5, card.w - 86, 17),
+                    &self.formats.f12_semi,
+                    &self.brushes.text_primary,
+                );
+                let panel_tag = if plugin.has_desktop_panel {
+                    " · Painel Desktop"
+                } else {
+                    ""
+                };
+                self.draw_text(
+                    &format!("{}{}", plugin.game, panel_tag),
+                    Rect::new(card.x + 8, card.y + 23, card.w - 86, 15),
+                    &self.formats.f11_reg,
+                    &self.brushes.text_secondary,
+                );
+
+                let tog_btn = Rect::new(card.right() - 72, card.y + 6, 40, 20);
+                let tog_hovered = if is_busy {
+                    false
+                } else {
+                    self.push_zone(
+                        tog_btn,
+                        UiAction::ToggleCatalogPlugin(plugin.id.clone()),
+                        "Ativar ou desativar extensão",
+                    )
+                };
+                self.draw_button(
+                    tog_btn,
+                    if plugin.enabled { "ON" } else { "OFF" },
+                    &self.formats.f11_semi_center,
+                    false,
+                    tog_hovered,
+                    plugin.enabled,
+                );
+
+                let del_btn = Rect::new(card.right() - 26, card.y + 6, 20, 20);
+                let del_hovered = if is_busy {
+                    false
+                } else {
+                    self.push_zone(
+                        del_btn,
+                        UiAction::RemoveCatalogPlugin(plugin.id.clone()),
+                        "Desinstalar extensão",
+                    )
+                };
+                self.fill_rounded(
+                    del_btn,
+                    4.0,
+                    if del_hovered {
+                        &self.brushes.red_soft
+                    } else {
+                        &self.brushes.panel_bg
+                    },
+                );
+                self.draw_text(
+                    "X",
+                    del_btn,
+                    &self.formats.f11_semi_center,
+                    if del_hovered {
+                        &self.brushes.red
+                    } else {
+                        &self.brushes.text_secondary
+                    },
+                );
+
+                if let Some(up) = update_opt {
+                    let up_btn = Rect::new(card.x + 8, card.y + 50, card.w - 16, 24);
+                    let up_hovered = if is_busy || catalog.busy_id.is_some() {
+                        false
+                    } else {
+                        self.push_zone(
+                            up_btn,
+                            UiAction::InstallCatalogExtension(plugin.id.clone()),
+                            &format!("Atualizar para v{}", up.version),
+                        )
+                    };
+                    let up_lbl = if is_busy {
+                        "Baixando atualização...".to_string()
+                    } else {
+                        format!("↑ Atualizar para v{}", up.version)
+                    };
+                    self.draw_button(
+                        up_btn,
+                        &up_lbl,
+                        &self.formats.f11_semi_center,
+                        true,
+                        up_hovered,
+                        false,
+                    );
+                }
+
+                y += card_h + 6;
+            }
+        }
+
+        y += 6;
+        // 2. Catálogo Online (GitHub)
+        self.draw_text(
+            "CATÁLOGO DISPONÍVEL (GITHUB)",
+            Rect::new(x, y, w, 16),
+            &self.formats.f11_semi,
+            &self.brushes.blue,
+        );
+        y += 20;
+
+        if catalog.catalog.is_empty() {
+            self.draw_text(
+                if catalog.loading {
+                    "Carregando lista..."
+                } else {
+                    "Nenhuma extensão listada. Clique em Atualizar Catálogo."
+                },
+                Rect::new(x, y, w, 28),
+                &self.formats.f11_reg_wrap,
+                &self.brushes.text_muted,
+            );
+            y += 34;
+        } else {
+            for entry in &catalog.catalog {
+                let installed_match = catalog.installed_by_id(&entry.id);
+                let has_update = catalog.available_update_for(&entry.id).is_some();
+                let is_busy = catalog.busy_id.as_deref() == Some(entry.id.as_str());
+                let any_busy = catalog.busy_id.is_some();
+
+                let card = Rect::new(x, y, w, 92);
+                self.fill_rounded(card, 6.0, &self.brushes.card_bg);
+                self.stroke_rounded(card, 6.0, &self.brushes.border, 1.0);
+
+                self.draw_text(
+                    &format!("{}  v{}", entry.name, entry.version),
+                    Rect::new(card.x + 8, card.y + 6, card.w - 16, 16),
+                    &self.formats.f12_semi,
+                    &self.brushes.text_primary,
+                );
+                let author_part = if entry.author.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {}", entry.author)
+                };
+                self.draw_text(
+                    &format!("{}{}", entry.game, author_part),
+                    Rect::new(card.x + 8, card.y + 23, card.w - 16, 14),
+                    &self.formats.f11_reg,
+                    &self.brushes.text_secondary,
+                );
+                self.draw_text(
+                    &entry.description,
+                    Rect::new(card.x + 8, card.y + 38, card.w - 16, 28),
+                    &self.formats.f11_reg_wrap,
+                    &self.brushes.text_muted,
+                );
+
+                let act_btn = Rect::new(card.x + 8, card.y + 66, card.w - 16, 20);
+                if is_busy {
+                    self.draw_button(
+                        act_btn,
+                        "Baixando do GitHub...",
+                        &self.formats.f11_semi_center,
+                        false,
+                        false,
+                        true,
+                    );
+                } else if has_update {
+                    let hov = if any_busy {
+                        false
+                    } else {
+                        self.push_zone(
+                            act_btn,
+                            UiAction::InstallCatalogExtension(entry.id.clone()),
+                            "Baixar nova versão",
+                        )
+                    };
+                    self.draw_button(
+                        act_btn,
+                        "↑ Atualizar",
+                        &self.formats.f11_semi_center,
+                        true,
+                        hov,
+                        false,
+                    );
+                } else if installed_match.is_some() {
+                    self.fill_rounded(act_btn, 4.0, &self.brushes.green_fill);
+                    self.draw_text(
+                        "✓ Instalada",
+                        act_btn,
+                        &self.formats.f11_semi_center,
+                        &self.brushes.green,
+                    );
+                } else {
+                    let hov = if any_busy {
+                        false
+                    } else {
+                        self.push_zone(
+                            act_btn,
+                            UiAction::InstallCatalogExtension(entry.id.clone()),
+                            "Baixar e instalar pelo GitHub",
+                        )
+                    };
+                    self.draw_button(
+                        act_btn,
+                        "↓ Instalar",
+                        &self.formats.f11_semi_center,
+                        true,
+                        hov,
+                        false,
+                    );
+                }
+
+                y += 98;
+            }
+        }
+
+        y += 8;
+        // 3. Extensões Locais (Unpacked)
+        self.draw_text(
+            "LOCAIS (PASTA UNPACKED)",
+            Rect::new(x, y, w, 16),
+            &self.formats.f11_semi,
+            &self.brushes.text_secondary,
+        );
+        y += 20;
+
+        let add_btn = Rect::new(x, y, w, 24);
         let add_hovered = self.push_zone(
             add_btn,
             UiAction::AddExtensionFolder,
-            "Carregar pasta de extensão unpacked",
+            "Carregar pasta de extensão unpacked manualmente",
         );
         self.draw_button(
             add_btn,
             "+ Carregar pasta (unpacked)",
-            &self.formats.f12_semi_center,
-            true,
+            &self.formats.f11_semi_center,
+            false,
             add_hovered,
             false,
         );
-        y += 36;
+        y += 30;
 
-        let fallback_exts: &[LoadedExtensionInfo] = if !acc.loaded_extensions.is_empty() {
-            &acc.loaded_extensions
+        let raw_exts: &[LoadedExtensionInfo] = if let Some(acc) = selected_acc {
+            if !acc.loaded_extensions.is_empty() {
+                &acc.loaded_extensions
+            } else {
+                accounts
+                    .iter()
+                    .find(|other| !other.loaded_extensions.is_empty())
+                    .map(|other| other.loaded_extensions.as_slice())
+                    .unwrap_or(&[])
+            }
         } else {
             accounts
                 .iter()
@@ -2194,18 +2513,16 @@ impl UiRenderer {
                 .unwrap_or(&[])
         };
 
-        if fallback_exts.is_empty() {
-            self.draw_text(
-                "Nenhuma extensão unpacked carregada.\nClique acima para adicionar uma pasta com manifest.json.",
-                Rect::new(x + 4, y + 12, w - 8, 44),
-                &self.formats.f12_reg_center_wrap,
-                &self.brushes.text_muted,
-            );
-            return y + 60;
-        }
+        let local_exts: Vec<&LoadedExtensionInfo> = raw_exts
+            .iter()
+            .filter(|e| !is_catalog_managed_path(&e.path))
+            .collect();
 
-        let online = acc.status.is_active() && !acc.loaded_extensions.is_empty();
-        for ext in fallback_exts {
+        let online_acc_id = selected_acc
+            .filter(|a| a.status.is_active() && !a.loaded_extensions.is_empty())
+            .map(|a| a.config.id.clone());
+
+        for ext in local_exts {
             let card = Rect::new(x, y, w, 52);
             self.fill_rounded(card, 6.0, &self.brushes.card_bg);
             self.stroke_rounded(card, 6.0, &self.brushes.border, 1.0);
@@ -2245,14 +2562,14 @@ impl UiRenderer {
 
             let mut chip_x = card.x + 8;
             let chip_y = card.y + 26;
-            if online {
+            if let Some(acc_id) = &online_acc_id {
                 if let Some(page) = &ext.popup_page {
                     let btn = Rect::new(chip_x, chip_y, 58, 20);
                     let url = format!("chrome-extension://{}/{}", ext.id, page.trim_start_matches('/'));
                     let hovered = self.push_zone(
                         btn,
                         UiAction::OpenExtensionPage {
-                            account_id: acc.config.id.clone(),
+                            account_id: acc_id.clone(),
                             url,
                             title: format!("{} — Popup", ext.name),
                         },
@@ -2267,7 +2584,7 @@ impl UiRenderer {
                     let hovered = self.push_zone(
                         btn,
                         UiAction::OpenExtensionPage {
-                            account_id: acc.config.id.clone(),
+                            account_id: acc_id.clone(),
                             url,
                             title: format!("{} — Opções", ext.name),
                         },
@@ -2286,7 +2603,7 @@ impl UiRenderer {
                 }
             } else {
                 self.draw_text(
-                    "Ligue a conta para abrir popup/opções",
+                    "Selecione uma conta ativa p/ popup",
                     Rect::new(chip_x, chip_y, card.w - 16, 20),
                     &self.formats.f11_reg,
                     &self.brushes.text_muted,
@@ -2295,7 +2612,7 @@ impl UiRenderer {
 
             y += 58;
         }
-        y + 6
+        y + 8
     }
 
     fn draw_status_bar(&self, rect: Rect, config: &AppConfig, global: &GlobalTelemetry) {
