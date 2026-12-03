@@ -318,7 +318,7 @@ class GeckoEngineManager(private val appContext: Context) {
         if (reloadTabs && sessions.isNotEmpty()) {
             mainHandler.postDelayed({
                 sessions.values.forEach { it.reload() }
-            }, 180L)
+            }, 350L)
         }
     }
 

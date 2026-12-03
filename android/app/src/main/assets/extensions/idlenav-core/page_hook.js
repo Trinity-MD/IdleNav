@@ -276,12 +276,16 @@
       } catch (_) {}
 
       if (!executed) {
-        window.__idlenavRanPlugins[pl.id] = true;
         try {
           (0, eval)(pl.code);
+          window.__idlenavRanPlugins[pl.id] = true;
+          executed = true;
         } catch (err) {
-          try { console.error("[IdleNav Plugin Error]", pl.id, err); } catch (_) {}
+          try { console.error("[IdleNav Core] plugin blocked/error:", pl.id, err); } catch (_) {}
         }
+      }
+      if (executed) {
+        try { console.log("[IdleNav Core] running plugin:", pl.id); } catch (_) {}
       }
     }
     compensateExtensionHud(window.__idlenavZoomPct);

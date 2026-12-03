@@ -6,31 +6,6 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val syncSharedWebAssets by tasks.registering {
-    val repoRoot = rootProject.projectDir.parentFile
-    val extSrcDir = file("${repoRoot}/extensions/blockidle-estado-extensao/v2")
-    val panelSrcHtml = file("${repoRoot}/src/blockidle_panel.html")
-    val panelDestDir = file("src/main/assets/panel")
-
-    inputs.file(panelSrcHtml)
-    outputs.dir(panelDestDir)
-
-    doLast {
-        if (panelSrcHtml.isFile) {
-            panelDestDir.mkdirs()
-            panelSrcHtml.copyTo(File(panelDestDir, "blockidle_panel.html"), overwrite = true)
-            val fallbackSrc = File(extSrcDir, "catalog_fallback.js")
-            if (fallbackSrc.isFile) {
-                fallbackSrc.copyTo(File(panelDestDir, "catalog_fallback.js"), overwrite = true)
-            }
-        }
-    }
-}
-
-tasks.named("preBuild").configure {
-    dependsOn(syncSharedWebAssets)
-}
-
 val keystorePropertiesFile = rootProject.file("keystore.properties")
 val keystoreProperties = Properties().apply {
     if (keystorePropertiesFile.isFile) {

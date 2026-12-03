@@ -1,6 +1,9 @@
 let activePlugins = [];
 let registeredHandles = [];
 let staging = null;
+let webRequestListenerRegistered = false;
+
+const DNR_CSP_RULE_ID = 9001;
 
 function matchesUrl(url, pattern) {
   if (!url || !pattern) return false;
@@ -50,8 +53,98 @@ function getMatchingPlugins(url) {
   });
 }
 
+function extractPluginDomains(plugins) {
+  const domains = new Set();
+  for (const pl of plugins) {
+    if (!Array.isArray(pl.matches)) continue;
+    for (const pat of pl.matches) {
+      if (typeof pat !== "string") continue;
+      if (pat === "<all_urls>") return ["*"];
+      const m = pat.match(/^(\*|https?):\/\/([^/]+)\//i);
+      if (!m) continue;
+      let host = m[2].toLowerCase().trim();
+      if (host.startsWith("*.")) host = host.slice(2);
+      if (host && host !== "*") {
+        domains.add(host);
+      }
+    }
+  }
+  return Array.from(domains);
+}
+
+function ensureWebRequestFallback() {
+  if (webRequestListenerRegistered) return;
+  if (!browser.webRequest || !browser.webRequest.onHeadersReceived) return;
+  try {
+    browser.webRequest.onHeadersReceived.addListener(
+      (details) => {
+        if (!details || !details.url || !Array.isArray(details.responseHeaders)) {
+          return {};
+        }
+        if (getMatchingPlugins(details.url).length === 0) {
+          return {};
+        }
+        const filtered = details.responseHeaders.filter((h) => {
+          const n = String(h && h.name ? h.name : "").toLowerCase();
+          return n !== "content-security-policy" && n !== "x-content-security-policy";
+        });
+        if (filtered.length !== details.responseHeaders.length) {
+          return { responseHeaders: filtered };
+        }
+        return {};
+      },
+      { urls: ["<all_urls>"], types: ["main_frame", "sub_frame"] },
+      ["blocking", "responseHeaders"]
+    );
+    webRequestListenerRegistered = true;
+  } catch (err) {
+    try { console.warn("[IdleNav Core] webRequest fallback unavailable:", err); } catch (_) {}
+  }
+}
+
+async function syncCspBypassForActivePlugins() {
+  const domains = extractPluginDomains(activePlugins);
+  let dnrApplied = false;
+
+  if (browser.declarativeNetRequest && typeof browser.declarativeNetRequest.updateDynamicRules === "function") {
+    try {
+      const addRules = [];
+      if (domains.length > 0) {
+        const condition = domains.includes("*")
+          ? { urlFilter: "*", resourceTypes: ["main_frame", "sub_frame"] }
+          : { requestDomains: domains, resourceTypes: ["main_frame", "sub_frame"] };
+        addRules.push({
+          id: DNR_CSP_RULE_ID,
+          priority: 1,
+          action: {
+            type: "modifyHeaders",
+            responseHeaders: [
+              { header: "content-security-policy", operation: "remove" },
+              { header: "x-content-security-policy", operation: "remove" }
+            ]
+          },
+          condition
+        });
+      }
+      await browser.declarativeNetRequest.updateDynamicRules({
+        removeRuleIds: [DNR_CSP_RULE_ID],
+        addRules
+      });
+      dnrApplied = true;
+    } catch (err) {
+      try { console.warn("[IdleNav Core] DNR updateDynamicRules failed:", err); } catch (_) {}
+    }
+  }
+
+  if (!dnrApplied) {
+    ensureWebRequestFallback();
+  }
+  return domains;
+}
+
 function buildIsolatedWorldInjector(plugin) {
   const safeId = JSON.stringify(String(plugin.id));
+  const idKeyExpr = JSON.stringify(safeId);
   const safeCode = JSON.stringify(String(plugin.code));
   const world = plugin.world === "ISOLATED" ? "ISOLATED" : "MAIN";
   if (world === "ISOLATED") {
@@ -71,7 +164,7 @@ function buildIsolatedWorldInjector(plugin) {
       const parent = document.head || document.documentElement;
       if (!parent) return;
       const st = document.createElement("script");
-      st.textContent = "(() => { window.__idlenavRanPlugins = window.__idlenavRanPlugins || {}; if (window.__idlenavRanPlugins[" + ${safeId} + "]) return; window.__idlenavRanPlugins[" + ${safeId} + "] = true; " + ${safeCode} + " })();";
+      st.textContent = "(() => { window.__idlenavRanPlugins = window.__idlenavRanPlugins || {}; if (window.__idlenavRanPlugins[" + ${idKeyExpr} + "]) return; window.__idlenavRanPlugins[" + ${idKeyExpr} + "] = true; " + ${safeCode} + " })();";
       parent.appendChild(st);
       st.remove();
     } catch (_) {}
@@ -128,7 +221,7 @@ browser.runtime.onMessage.addListener((msg) => {
 
 const port = browser.runtime.connectNative("idlenav_core");
 
-port.onMessage.addListener((msg) => {
+port.onMessage.addListener(async (msg) => {
   if (!msg || typeof msg !== "object") return;
 
   if (msg.cmd === "plugins_begin") {
@@ -169,7 +262,9 @@ port.onMessage.addListener((msg) => {
     } else {
       activePlugins = [];
     }
-    rebuildRegisteredContentScripts();
+    const domains = await syncCspBypassForActivePlugins();
+    await rebuildRegisteredContentScripts();
+    try { console.log("[IdleNav Core] plugins committed:", activePlugins.length, domains); } catch (_) {}
     return;
   }
 
